@@ -73,6 +73,11 @@ const receiptLabels: Record<string, string> = {
   native_failed: "Ошибка установщика", postcondition_failed: "Проверка результата не пройдена", reboot_required: "Требуется перезагрузка (автоматически не выполняется)",
   cancelled: "Отменено", interrupted: "Прервано", recovery_required: "Требуется ручное восстановление",
 };
+const errorLabels: Record<string, string> = {
+  operator_closed: "Закрыто оператором без результата с ПК. Пакет и код этого задания больше не действуют.",
+  receipt_unconfirmed: "Срок задания истёк, квитанция установщика не получена.",
+  lease_expired: "Модуль перестал отвечать во время выполнения.",
+};
 const terminalStates: JobState[] = ["verified", "failed", "cancelled", "expired"];
 const newRequestId = () => crypto.randomUUID().replaceAll("-", "");
 const date = (value: number) => new Date(value * 1000).toLocaleString();
@@ -102,7 +107,7 @@ export function MaintenanceJobStatus({ job }: { job: MaintenanceJob }) {
   const waiting = executing && progress && !stale && !leaseExpired;
   const elapsed = progress ? Math.max(0, Math.floor(now - progress.phase_received_at)) : 0;
   return <div className="helpnet-job-status">
-    <strong>{jobLabels[job.state] ?? "Неизвестное состояние — требуется проверка"}</strong>
+    <strong>{job.state === "failed" && job.error === "operator_closed" ? "Задание закрыто оператором" : jobLabels[job.state] ?? "Неизвестное состояние — требуется проверка"}</strong>
     <p>{job.operations.map(operation => operationLabels[operation]).join(", ")}</p>
     {progress ? <div className="helpnet-job-progress" aria-label="Ход по сообщениям модуля">
       <p>{waiting && <Loader2 size={14} className="animate-spin" aria-hidden="true"/>}{progress.phase === "operation"
@@ -114,7 +119,7 @@ export function MaintenanceJobStatus({ job }: { job: MaintenanceJob }) {
       {stale && !leaseExpired && <p className="helpnet-job-stale">Нет новых сообщений модуля более 90 с. Текущее выполнение не подтверждено.</p>}
     </div> : executing && <p className="helpnet-maintenance-muted">Модуль ещё не передал текущий шаг. Подробный ход доступен после обновления модуля.</p>}
     {leaseExpired && <p className="helpnet-job-stale">Срок связи задания истёк. Последний шаг сохранён; текущее выполнение не подтверждено.</p>}
-    {job.error && <p role="alert">{job.error}</p>}
+    {job.error && <p role="alert">{errorLabels[job.error] ?? job.error}</p>}
     <ReceiptList receipts={job.receipts}/>
   </div>;
 }
@@ -130,6 +135,7 @@ export function HelpnetMaintenance({ device, refreshList, refreshing = false, re
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [closing, setClosing] = useState(false);
   const requestIds = useRef(new Map<string, string>());
   const inFlight = useRef(false);
   const mounted = useRef(true);
@@ -137,6 +143,7 @@ export function HelpnetMaintenance({ device, refreshList, refreshing = false, re
   useEffect(() => { if (!inFlight.current) setJob(state.job); }, [state.job]);
   useEffect(() => {
     if (job && terminalStates.includes(job.state)) { requestIds.current.clear(); setPlan(null); }
+    setClosing(false);
   }, [job?.id, job?.state]);
   const base = `/api/helpnet/devices/${device.id}/maintenance`;
   const retired = device.vpn_removal !== null;
@@ -202,6 +209,7 @@ export function HelpnetMaintenance({ device, refreshList, refreshing = false, re
     <div className="helpnet-maintenance-body">
       {device.package_sync_required && <p role="status">Требуется синхронизация пакета у оператора.{device.registration_active ? " Действующая регистрация ПК сохраняется." : ""}</p>}
       {!ready && <p role="status">Обслуживание недоступно: исходники фабрики ещё не подтверждены.</p>}
+      {!retired && !device.registration_active && device.registration_state === "issued" && <p role="status">ПК ещё не зарегистрирован. Обычный путь — «Доступ» → «Выпустить полный пакет» и запуск «Установить Helpnet.cmd» на этом ПК; повторный запуск того же пакета продолжает прерванную установку. Пакет регистрации ниже нужен, только если Helpnet на ПК уже установлен, а регистрации нет.</p>}
       {retired ? <p>Подключение полностью отозвано. Нужна новая выдача; старый пакет не восстанавливает доступ.</p>
         : !allowed && <p>Личность или исходная выдача не подтверждена. Требуется проверка оператором ({device.eligibility_reason}).</p>}
       {state.last_seen !== null && <p className="helpnet-maintenance-muted">Последние сведения модуля: {date(state.last_seen)}. Это не подтверждение текущей доступности ПК.</p>}
@@ -248,7 +256,15 @@ export function HelpnetMaintenance({ device, refreshList, refreshing = false, re
         {job.state === "awaiting_receipt" && <p>Пакет предназначен для локального запуска с UAC. Сервер ещё не получил подтверждение установки и проверок; скачивание не означает успех.</p>}
         {job.state === "awaiting_receipt" && job.download_kind && <button disabled={busy || !ready || !allowed || job.expires <= Date.now() / 1000}
           onClick={() => void action(() => download(job.download_kind!,job))}>Повторно скачать тот же пакет</button>}
-        {job.state === "unconfirmed" && <p>Не запускайте второй установщик: сначала нужно подтвердить результат исходного задания.</p>}
+        {job.state === "unconfirmed" && <>
+          <p>Сервер не получил результат этого задания. Если установщик на ПК уже не работает, закройте задание: его пакет и код перестанут действовать, и можно будет выдать новые.</p>
+          {!closing && <button disabled={busy} onClick={() => setClosing(true)}>Закрыть задание без результата</button>}
+        </>}
+        {closing && job.state === "unconfirmed" && <div role="alertdialog" aria-label="Подтверждение закрытия задания">
+          <p>Закрыть задание без результата с ПК? Убедитесь, что установщик на этом ПК не запущен. Вернуть задание нельзя: этот пакет и его код больше не сработают.</p>
+          <button disabled={busy} onClick={() => void action(() => updateJob("/job/close", "POST", {job_id:job.id}))}>Подтвердить закрытие</button>
+          <button disabled={busy} onClick={() => setClosing(false)}>Не закрывать</button>
+        </div>}
         {["planned","queued","running"].includes(job.state) && <button disabled={busy} onClick={() => void action(() => updateJob("/job", "DELETE"))}>{job.state === "running" ? "Остановить после текущего шага" : "Отменить задание"}</button>}
         {job.state === "awaiting_receipt" && <button disabled={busy} onClick={() => void action(() => updateJob("/job", "DELETE"))}>Запросить остановку локального задания</button>}
         {job.state === "finalizing" && <button disabled={busy || !ready} onClick={() => void action(() => updateJob("/finalize", "POST", {request_id:job.request_id,plan_sha:job.plan_sha}))}>Завершить учёт пакета</button>}

@@ -350,7 +350,7 @@ export function HelpnetWorkspace({ onBack }: { onBack?: () => void }) {
     </main>
     {addingClient && <div className="helpnet-client-dialog-backdrop"><section className="helpnet-client-dialog" role="dialog" aria-modal="true" aria-label="Добавить клиента">
       <header><h2>Добавить клиента</h2><button className="helpnet-panel-toggle" aria-label="Закрыть добавление клиента" onClick={() => setAddingClient(false)}>×</button></header>
-      <HelpnetPackageControls onChanged={async () => { await refreshList(); }}/>
+      <HelpnetPackageControls existing={devices} onChanged={async () => { await refreshList(); }}/>
     </section></div>}
   </div>;
 }

@@ -486,6 +486,10 @@ def cancel(device, *, expected_job_id=None):
     return store.cancel(device, expected_job_id=expected_job_id)
 
 
+def close(device, job_id):
+    return store.close_unconfirmed(device, job_id)
+
+
 def _recover_registration(device, binding):
     root = _root()
     credential = _json(root, "secrets/wireguard/credentials/" + binding["source_peer"] + ".json")

@@ -114,7 +114,7 @@ export function HelpnetBootstrap({ device, job, refreshList }: {
   const unclaimedJob = matchingJob?.state === "awaiting_receipt" && matchingJob.attempt === 0;
   const issueBlocks = issue && !completed && (issue.state === "claimed" || issue.state === "issued" && !expired);
   const status = matchingJob?.state === "verified" ? "Установка подтверждена сервером"
-    : matchingJob?.state === "failed" ? "Установка завершилась ошибкой"
+    : matchingJob?.state === "failed" ? matchingJob.error === "operator_closed" ? "Задание закрыто оператором — можно выдать новый код" : "Установка завершилась ошибкой"
     : matchingJob?.state === "unconfirmed" ? "Результат установки не подтверждён — повторный запуск заблокирован"
     : issue ? expired ? issueLabels.expired : issueLabels[issue.state] : "";
   return <section className="helpnet-bootstrap helpnet-maintenance-plan" aria-label="Одноразовый код установки">

@@ -250,3 +250,61 @@ it("clears only a proven retired global intent to add another PC without replay"
   expect(posts[0][1].body).toEqual({request_id: fresh, name: "Other PC", target_family: "workstation", new_generation: false});
   expect(fresh).not.toBe(intent.request_id);
 });
+
+async function typeName(value: string) {
+  const input = container.querySelector<HTMLInputElement>('[aria-label="Название нового ПК"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+  });
+}
+
+it("offers a new generation by the name alone when that PC was fully revoked, without browser memory", async () => {
+  const archive = [{ label: "Lab", vpn_removal: "confirmed" }, { label: "Lab", vpn_removal: "confirmed" }, { label: "Office", vpn_removal: null }];
+  await act(async () => root.render(<HelpnetPackageControls existing={archive} onChanged={changed}/>));
+  expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+  await typeName(" lab ");
+  expect(container.textContent).toContain("уже был в Helpnet и полностью отключён");
+  const box = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  expect(box.checked).toBe(true); expect(box.disabled).toBe(true);
+  let sent = "";
+  api.request.mockImplementation(async (_path, options) => {
+    sent = options?.body?.request_id ?? sent;
+    return {request_id: sent, status: "running", message: "Сборка", name: "lab"};
+  });
+  await click(button("Выпустить полный пакет"));
+  const posts = api.request.mock.calls.filter(([, options]) => options?.method === "POST");
+  expect(posts).toHaveLength(1);
+  expect(posts[0][0]).toBe("/api/helpnet/factory/packages");
+  expect(posts[0][1].body).toEqual({request_id: sent, name: "lab", target_family: "workstation", new_generation: true});
+});
+
+it("explains a name that belongs to a connected PC and keeps an ordinary new name plain", async () => {
+  const known = [{ label: "Lab", vpn_removal: "confirmed" }, { label: "Lab", vpn_removal: null }];
+  await act(async () => root.render(<HelpnetPackageControls existing={known} onChanged={changed}/>));
+  await typeName("Lab");
+  expect(container.textContent).toContain("ПК с таким названием уже есть в списке");
+  expect(container.textContent).not.toContain("полностью отключён");
+  expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+  await typeName("Reception");
+  expect(container.textContent).not.toContain("уже есть в списке");
+  let sent = "";
+  api.request.mockImplementation(async (_path, options) => {
+    sent = options?.body?.request_id ?? sent;
+    return {request_id: sent, status: "running", message: "Сборка", name: "Reception"};
+  });
+  await click(button("Выпустить полный пакет"));
+  expect(api.request.mock.calls.find(([, options]) => options?.method === "POST")![1].body.new_generation).toBe(false);
+});
+
+it("names the files the package really contains", async () => {
+  await act(async () => root.render(<HelpnetDeviceAccess device={device} onChanged={changed}/>));
+  expect(container.textContent).toContain("«Установить Helpnet.cmd»");
+  expect(container.textContent).toContain("«Удалить подключение Helpnet»");
+  expect(container.textContent).not.toContain("Install-Helpnet.cmd");
+  expect(container.textContent).not.toContain("Remove-Helpnet.cmd");
+  expect(container.textContent).not.toContain("ПК ещё не зарегистрирован");
+  const waiting = { ...device, registration_active: false, registration_state: "issued" as const, hostname: null };
+  await act(async () => root.render(<HelpnetDeviceAccess device={waiting} onChanged={changed}/>));
+  expect(container.textContent).toContain("ПК ещё не зарегистрирован");
+});

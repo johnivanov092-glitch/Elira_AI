@@ -40,7 +40,8 @@ function BoundDeviceAccess({ device, onChanged }: DeviceAccessProps) {
       <strong>Доступ к {target}</strong>
       <p>Регистрация: {device.registration_active ? "активна" : device.registration_state === "revoked" ? "отозвана" : "ожидается"}.
         {device.vpn_removal && ` Отзыв VPN: ${{ confirmed: "подтверждён", queued: "в очереди", running: "выполняется", unconfirmed: "требует проверки" }[device.vpn_removal] ?? device.vpn_removal}.`}</p>
-      <p className="helpnet-maintenance-muted">Отзыв регистрации закрывает агентный доступ. Полный отзыв дополнительно закрывает VPN-ключ на сервере. Для удаления установленных компонентов запустите Remove-Helpnet.cmd из полного пакета на этом ПК.</p>
+      <p className="helpnet-maintenance-muted">Отзыв регистрации закрывает агентный доступ. Полный отзыв дополнительно закрывает VPN-ключ на сервере. Чтобы удалить Helpnet с самого ПК, откройте на нём «Пуск» → Helpnet → «Удалить подключение Helpnet».</p>
+      {!device.registration_active && device.registration_state === "issued" && !device.vpn_removal && <p role="status">ПК ещё не зарегистрирован. Чтобы подключить его, выпустите ниже полный пакет и запустите его на этом ПК. Если подключение больше не нужно, полный отзыв отменяет его целиком; под тем же названием ПК потом можно подключить заново.</p>}
       <div className="helpnet-maintenance-actions">
         <button disabled={busy || !device.registration_active} onClick={() => setConfirmation("registration")}>Отозвать регистрацию</button>
         <button disabled={busy || device.vpn_removal === "confirmed"} onClick={() => setConfirmation("keys")}>{device.vpn_removal ? "Повторить отзыв ключа VPN" : "Отозвать регистрацию и ключ VPN"}</button>

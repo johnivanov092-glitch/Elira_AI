@@ -598,6 +598,33 @@ def cancel(device, *, expected_job_id=None):
         return public_job(_job(conn, device))
 
 
+def close_unconfirmed(device, job_id):
+    """The operator's own decision ends an attempt the client never confirmed (owner's decision 10.11.2026).
+
+    Only an unconfirmed job qualifies: its time or its lease is over, so the server grants it no further
+    execution. Closed, it stays failed: its package, its code and its pending grant never work again.
+    """
+    with support._connection(write=True) as conn:
+        support._device(conn, device)
+        now = time.time()
+        _expire(conn, device, now)
+        job = _job(conn, device)
+        if not job or job["id"] != job_id:
+            raise support.Rejected(409, "Задание ПК изменилось; закрывать нечего.")
+        if job["state"] == "failed" and job["error"] == "operator_closed":
+            return public_job(job)
+        if job["state"] != "unconfirmed":
+            raise support.Rejected(409, "Закрыть можно только задание без подтверждённого результата.")
+        value = json.loads(job["plan_json"])
+        if value.get("reenrollment_grant_hash"):
+            conn.execute("DELETE FROM pending_enrollments WHERE device=? AND grant_hash=?",
+                         (device, value["reenrollment_grant_hash"]))
+        closed = {"operator_close": {"version": 1, "closed_at": now, "previous_error": job["error"], "attempt": job["attempt"]}}
+        conn.execute("UPDATE maintenance_jobs SET state='failed',finalization_json=?,error='operator_closed' WHERE id=?",
+                     (canonical(closed), job["id"]))
+        return public_job(conn.execute("SELECT * FROM maintenance_jobs WHERE id=?", (job["id"],)).fetchone())
+
+
 def _offline_installation(conn, row, job, value):
     expected = value.get("installation")
     if expected is not None:

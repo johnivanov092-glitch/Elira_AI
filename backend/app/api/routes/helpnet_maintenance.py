@@ -96,6 +96,10 @@ class Apply(StrictBody):
     plan_sha: Hash
 
 
+class JobClose(StrictBody):
+    job_id: JobId
+
+
 class Download(StrictBody):
     request_id: RequestId
     kind: Literal["initial_patch", "recovery"]
@@ -461,6 +465,12 @@ def apply(device: DeviceId, body: Apply, request: Request):
 def cancel(device: DeviceId, request: Request):
     operator(request)
     return checked(maintenance.cancel, device)
+
+
+@router.post("/devices/{device}/maintenance/job/close")
+def close(device: DeviceId, body: JobClose, request: Request):
+    operator(request)
+    return checked(maintenance.close, device, body.job_id)
 
 
 @router.post("/devices/{device}/maintenance/finalize")

@@ -18,13 +18,15 @@ function savedIntent(key: string): Intent | null {
 
 type PackageControlProps = {
   device?: HelpnetDevice; onChanged: () => Promise<void>;
+  /** Known PCs: the new-client form recognises a name that is taken or was fully revoked, without browser memory. */
+  existing?: Pick<HelpnetDevice, "label" | "vpn_removal">[];
 };
 
 export function HelpnetPackageControls(props: PackageControlProps) {
   return <BoundPackageControls key={props.device?.id ?? "new"} {...props}/>;
 }
 
-function BoundPackageControls({ device, onChanged }: PackageControlProps) {
+function BoundPackageControls({ device, onChanged, existing = [] }: PackageControlProps) {
   const key = `helpnet.package-job:${device?.id ?? "new"}`;
   const [intent, setIntent] = useState<Intent | null>(() => savedIntent(key));
   const [name, setName] = useState(intent?.name ?? "");
@@ -87,9 +89,9 @@ function BoundPackageControls({ device, onChanged }: PackageControlProps) {
   }, [intent, binding]);
 
   async function create() {
-    if (pending.current || retiredReady && !newGeneration) return;
+    if (pending.current || retiredReady && !generation) return;
     const next: Intent = missingRequest && intent ? intent : { request_id: crypto.randomUUID().replaceAll("-", ""),
-      ...(!device ? { name: name.trim().normalize("NFC") } : {}), target_family: family, new_generation: newGeneration };
+      ...(!device ? { name: name.trim().normalize("NFC") } : {}), target_family: family, new_generation: generation };
     // Retain the request before sending: a lost response cannot silently start another build.
     try { localStorage.setItem(key, JSON.stringify(next)); }
     catch { setError("Не удалось сохранить запрос. Разрешите локальное хранилище и повторите."); return; }
@@ -126,6 +128,11 @@ function BoundPackageControls({ device, onChanged }: PackageControlProps) {
   const resolved = job && (["complete", "failed"].includes(job.status) || retiredReady);
   const immutable = Boolean(intent && (!resolved || missingRequest));
   const normalizedName = name.trim().normalize("NFC");
+  // A hint only: the server remains the authority on names and generations.
+  const sameName = device || !normalizedName ? [] : existing.filter(item => item.label.normalize("NFC").toLocaleLowerCase() === normalizedName.toLocaleLowerCase());
+  const nameLive = sameName.some(item => item.vpn_removal !== "confirmed");
+  const nameRetired = sameName.length > 0 && !nameLive;
+  const generation = newGeneration || nameRetired;
   const validName = normalizedName.length >= 1 && normalizedName.length <= 64 && !/[<>:"/\\|?*\x00-\x1f\x7f]/.test(normalizedName)
     && !/[. ]$/.test(normalizedName) && !/^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?$/i.test(normalizedName);
   return <section className="helpnet-maintenance-plan" aria-label={device ? "Полный пакет выбранного ПК" : "Добавить клиента"}>
@@ -138,11 +145,13 @@ function BoundPackageControls({ device, onChanged }: PackageControlProps) {
       <option value="workstation">Рабочая станция Windows 10/11</option>
       <option value="server">Windows Server 2019/2022 Desktop Experience</option>
     </select></label>
-    {(device?.vpn_removal === "confirmed" || retiredReady) && <label><input type="checkbox" checked={newGeneration}
-      disabled={busy || immutable} onChange={event => setNewGeneration(event.target.checked)}/>
+    {!intent && nameRetired && <p role="status">ПК «{normalizedName}» уже был в Helpnet и полностью отключён. Будет создано новое подключение: новые ключи и отдельная запись в списке.</p>}
+    {!intent && nameLive && <p role="status">ПК с таким названием уже есть в списке. Пакет будет выпущен для него же, с прежними ключами — как в его карточке: «Доступ» → «Полный установочный пакет».</p>}
+    {(device?.vpn_removal === "confirmed" || retiredReady || nameRetired) && <label><input type="checkbox" checked={generation}
+      disabled={busy || immutable || nameRetired} onChange={event => setNewGeneration(event.target.checked)}/>
       Новая выдача после полного отзыва: новые ключи и отдельная запись ПК</label>}
-    <p className="helpnet-maintenance-muted">Пакет содержит установку, регистрацию, модуль обслуживания и штатное удаление. Передайте его только этому ПК, распакуйте и запустите Install-Helpnet.cmd от администратора.</p>
-    <button disabled={busy || Boolean(intent && !resolved) || !device && !validName || Boolean(device?.vpn_removal && !newGeneration) || retiredReady && !newGeneration}
+    <p className="helpnet-maintenance-muted">Пакет содержит установку, регистрацию, модуль обслуживания и штатное удаление. Передайте его только этому ПК, распакуйте и запустите «Установить Helpnet.cmd» (двойной щелчок, затем «Да» на запрос Windows). Установка идёт до 15 минут; если она прервалась, запустите тот же файл ещё раз — она продолжится.</p>
+    <button disabled={busy || Boolean(intent && !resolved) || !device && !validName || Boolean(device?.vpn_removal && !newGeneration) || retiredReady && !generation}
       onClick={() => void create()}>{busy ? "Запуск сборки…" : missingRequest ? "Повторить отправку сохранённого запроса" : job?.status === "failed" ? "Повторить сборку" : "Выпустить полный пакет"}</button>
     {job && <p role="status">{job.message || ({ running: "Собирается пакет…", complete: "Пакет подготовлен", failed: "Сборка завершилась ошибкой", unconfirmed: "Результат сборки не подтверждён" })[job.status]}</p>}
     {job?.retired_complete && !retiredReady && <p>Для новой выдачи откройте последнюю отозванную запись этого компьютера.</p>}

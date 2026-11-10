@@ -343,6 +343,53 @@ def test_confirmed_retire_does_not_turn_completed_factory_history_into_a_permane
     assert call(operator["operator"], "GET", f"/api/helpnet/factory/packages/{REQUEST}/download").status_code == 409
 
 
+def test_a_fully_revoked_name_tells_the_operator_to_start_a_new_generation(operator, monkeypatch):
+    retired_complete(operator, monkeypatch)
+    refused = issue(operator, "2" * 32)
+    assert refused.status_code == 409 and "Новая выдача после полного отзыва" in refused.json()["detail"]
+    assert len(operator["launched"]) == 1 and not (operator["jobs"] / ("2" * 32 + ".operator.json")).exists()
+    # The same holds when the earlier request left no operator record: the server state alone decides.
+    for path in service._job_paths(operator["root"], REQUEST):
+        path.unlink()
+    refused = issue(operator, "3" * 32)
+    assert refused.status_code == 409 and "Новая выдача после полного отзыва" in refused.json()["detail"]
+    assert len(operator["launched"]) == 1
+    assert issue(operator, "4" * 32, new_generation=True).status_code == 202
+
+
+def test_history_of_a_revoked_generation_does_not_block_packages_for_its_successor(operator, monkeypatch):
+    retired_complete(operator, monkeypatch)
+    # The factory has since created the next generation and archived the old record with another stage.
+    index = hashlib.sha256(b"factory label").hexdigest()
+    ledger = operator["root"] / "secrets/wireguard/enrollment" / (index + ".json")
+    archived = json.loads(ledger.read_text())
+    write_json(operator["root"] / f"secrets/wireguard/enrollment/history/{index}-{DEVICE.removeprefix('client-')}.json", {**archived, "stage": "Архив"})
+    write_json(ledger, {**archived, "id": OTHER.removeprefix("client-"), "previous_id": DEVICE.removeprefix("client-")})
+    old = status(operator).json()
+    assert old["status"] == "unconfirmed" and "retired_complete" not in old
+
+    def add(request, **changes):
+        return call(operator["operator"], "POST", "/api/helpnet/factory/packages", json={
+            "request_id": request, "name": "Factory label", "target_family": "workstation", "new_generation": False, **changes})
+    refused = add("3" * 32, new_generation=True)  # the successor is alive: no further generation
+    assert refused.status_code == 409 and "Новое поколение" in refused.json()["detail"] and len(operator["launched"]) == 1
+    result = add("2" * 32)
+    assert result.status_code == 202, result.text
+    assert len(operator["launched"]) == 2
+
+
+def test_an_unfinished_earlier_issuance_still_blocks_the_name(operator, monkeypatch):
+    retired_complete(operator, monkeypatch)
+    descriptor, _, _ = service._job_paths(operator["root"], REQUEST)
+    service._save(descriptor, {**service._read_job(operator["root"], REQUEST), "status": "unconfirmed"})
+    index = hashlib.sha256(b"factory label").hexdigest()
+    ledger = operator["root"] / "secrets/wireguard/enrollment" / (index + ".json")
+    write_json(ledger, {**json.loads(ledger.read_text()), "id": OTHER.removeprefix("client-")})
+    refused = call(operator["operator"], "POST", "/api/helpnet/factory/packages", json={
+        "request_id": "2" * 32, "name": "Factory label", "target_family": "workstation", "new_generation": False})
+    assert refused.status_code == 409 and len(operator["launched"]) == 1
+
+
 @pytest.mark.parametrize("failure", ["not_new_generation", "running", "unknown", "exit_unknown", "missing_finished", "worker_alive",
                                      "wrong_peer", "wrong_family", "tampered_request", "tampered_zip", "partial_revoke", "process_unknown"])
 def test_reissue_exception_never_admits_unknown_or_changed_factory_evidence(operator, monkeypatch, failure):

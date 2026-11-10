@@ -438,6 +438,37 @@ def _worker(root: Path, saved: dict) -> None:
                 _ACTIVE.pop(request_id, None)
 
 
+_RETIRED_NAME = "ПК с таким названием уже был подключён и полностью отозван. Для нового подключения отметьте «Новая выдача после полного отзыва»."
+
+
+def _superseded_history(root: Path, saved: dict, current_device: str | None) -> bool:
+    """A finished issuance of an earlier, fully revoked generation decides nothing about its successor.
+
+    Found on the Lab 11.11.2026: once the PC was added again, the old record stopped passing the completion
+    check (the factory archives it with another stage) and blocked every later package for that name.
+    """
+    if saved["status"] != "complete":
+        return False
+    worker = _ACTIVE.get(saved["request_id"])
+    if worker and worker.is_alive():
+        return False
+    try:
+        result = _result(root, saved["request_id"])
+    except support.Rejected:
+        return False
+    peer = result.get("peer") if result and result.get("status") == "complete" else None
+    if not isinstance(peer, str) or not _DEVICE.fullmatch(peer) or peer == current_device:
+        return False
+    state = support.enrollment_state(peer)
+    if state.get("state") != "revoked" or state.get("vpn_removal") != "confirmed":
+        return False
+    try:
+        _assert_factory_idle(root, saved)  # The same exact-child and factory-process gate as for a retired latest generation.
+    except support.Rejected:
+        return False
+    return True
+
+
 def issue_package(request_id: str, name: str | None, target_family: str, new_generation: bool, *, device: str | None = None) -> dict:
     _host()
     if not _REQUEST.fullmatch(request_id) or target_family not in {"workstation", "server"} or type(new_generation) is not bool:
@@ -471,24 +502,32 @@ def issue_package(request_id: str, name: str | None, target_family: str, new_gen
             jobs = list(islice(descriptor.parent.glob("*.operator.json"), 2001))
             if len(jobs) > 2000:
                 raise support.Rejected(503, "Слишком много сохранённых заданий фабрики.")
+            operation = _operation(root, name)
+            prior_device = "client-" + operation["id"] if operation else None
             for path in jobs:
                 previous_id = path.name.removesuffix(".operator.json")
                 previous = _read_job(root, previous_id)
                 if previous["name"].casefold() == name.casefold():
+                    if _superseded_history(root, previous, prior_device):
+                        continue
                     previous_status = package_status(previous_id)
-                    if previous_status["status"] in {"running", "unconfirmed"} and not (new_generation and previous_status.get("retired_complete") is True):
+                    if previous_status.get("retired_complete") is True:
+                        continue  # The latest generation is fully revoked: the state check below gives the precise answer.
+                    if previous_status["status"] in {"running", "unconfirmed"}:
                         raise support.Rejected(409, "Прежняя выдача этого ПК ещё выполняется или её исход неизвестен. Повтор не запущен.")
-            operation = _operation(root, name)
-            prior_device = "client-" + operation["id"] if operation else None
             if device and prior_device != device:
                 binding = factory.inventory().get(device)
                 if binding and binding.get("legacy") and operation is None:
                     raise support.Rejected(409, "Для прежней выдачи используйте начальный патч с сохранением доступа. Новый полный пакет можно выпустить после полного отзыва прежнего подключения.")
                 raise support.Rejected(409, "Журнал фабрики не подтверждает выбранный ПК.")
+            state = support.enrollment_state(prior_device) if prior_device else {}
+            retired = state.get("state") == "revoked" and state.get("vpn_removal") == "confirmed"
             if new_generation:
-                state = support.enrollment_state(prior_device) if prior_device else {}
-                if state.get("state") != "revoked" or state.get("vpn_removal") != "confirmed":
+                if not retired:
                     raise support.Rejected(409, "Новое поколение доступно после подтверждённого полного отзыва прежнего ПК.")
+            elif retired:
+                # The operator is told what to do instead of an unexplained factory failure (owner's decision 10.11.2026).
+                raise support.Rejected(409, _RETIRED_NAME)
             elif device:
                 factory._binding(device, client=True)
             launcher_stamp = _process_stamp(os.getpid())
