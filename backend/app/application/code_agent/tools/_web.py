@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from app.application.agent_kernel.runtime_context import current_runtime_context
+from app.application.agent_kernel.runtime_context import WEB_REFERENCE_KEY, current_runtime_context
 from app.application.code_agent.tools._math import _skill_python
 from app.application.code_agent.tools._run import _agent_child_env
 from app.application.code_agent.tools._shell import (
@@ -23,14 +23,48 @@ from app.application.code_agent.tools._shell import (
 from app.core.skill_modules import skill_root
 
 
+_LOOKUP_FLAG = "--lookup"
+_TIME_BUDGET = "Лимит времени исследования исчерпан — отвечай по прочитанному и отметь непроверенное."
+# Same wording as the web skill adds to its own refusals in a reference lookup.
+_REFERENCE_NOTE = (" В этой задаче веб — справка: продолжай работу инструментами. Следующее обращение "
+                   "к документации после шага без веба получит новый лимит.")
+_LOOKUP_SUPPORT: dict[tuple[str, int], bool] = {}
+
+
+def _reference_lookup(script: Path) -> int:
+    """Id of the documentation lookup this call belongs to; 0 when the web is the task itself.
+
+    John 2026-11-10: documentation must stay readable through a long admin or
+    code task, so the skill then budgets each lookup separately. The loop marks
+    web calls made after a command or a file change; a run that only searches
+    and reads keeps its run-wide budget. The flag goes only to a skill copy that
+    knows it: skills live in data/ and are not replaced by a release, and an
+    unknown argument would break every web call.
+    """
+    marker = str(current_runtime_context().get(WEB_REFERENCE_KEY) or "")
+    if not marker.isdigit() or int(marker) <= 0:
+        return 0
+    try:
+        key = (str(script), script.stat().st_mtime_ns)
+        if key not in _LOOKUP_SUPPORT:
+            _LOOKUP_SUPPORT[key] = _LOOKUP_FLAG in script.read_text(encoding="utf-8", errors="replace")
+        return int(marker) if _LOOKUP_SUPPORT[key] else 0
+    except OSError:
+        return 0
+
+
 def _call(project_root: Path, action: str, options: list[str]) -> dict[str, Any]:
     root = skill_root("web-research")
     script = root / "web.py"
     if not script.is_file():
         return {"ok": False, "error": "skill_missing", "text": f"ERROR: web-research unavailable: {script}"}
     run_id = get_current_run_id()
+    lookup = _reference_lookup(script)
+    time_budget = {"ok": False, "error": "web_time_budget", "text": _TIME_BUDGET + (_REFERENCE_NOTE if lookup else ""),
+                   "web_research": {"stopped": True}}
     command = [_skill_python(root), str(script), "--state-dir",
                str(_state_dir(project_root)), "--research", "--native",
+               *([_LOOKUP_FLAG, str(lookup)] if lookup else []),
                "--step", str(current_runtime_context().get("step") or "0"), action, *options]
     process = None
     try:
@@ -59,9 +93,7 @@ def _call(project_root: Path, action: str, options: list[str]) -> dict[str, Any]
                     process.communicate()
                     if run_was_stopped(run_id):
                         return {"ok": False, "error": "cancelled", "text": "Прервано пользователем."}
-                    return {"ok": False, "error": "web_time_budget", "text":
-                        "Лимит времени исследования исчерпан — отвечай по прочитанному и отметь непроверенное.",
-                        "web_research": {"stopped": True}}
+                    return dict(time_budget)
                 try:
                     first_line = lines.get(timeout=min(0.25, remaining))
                 except queue.Empty:
@@ -82,9 +114,7 @@ def _call(project_root: Path, action: str, options: list[str]) -> dict[str, Any]
                 if remaining <= 0:
                     _kill_proc_tree(process)
                     process.communicate()
-                    return {"ok": False, "error": "web_time_budget", "text":
-                        "Лимит времени исследования исчерпан — отвечай по прочитанному и отметь непроверенное.",
-                        "web_research": {"stopped": True}}
+                    return dict(time_budget)
                 try:
                     stdout, stderr = process.communicate(timeout=min(1, remaining))
                     break
