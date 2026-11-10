@@ -108,7 +108,10 @@ export function HelpnetBootstrap({ device, job, refreshList }: {
     try { await navigator.clipboard.writeText(secret.code); if (mounted.current) setNotice("Код скопирован."); }
     catch { if (mounted.current) setError("Не удалось скопировать код. Выделите и скопируйте его вручную."); }
   }
-  if (!allowed) return null;
+  // With the module on line every repair runs remotely; the code is the fallback for a PC whose module is absent or
+  // silent (owner's decision 11.11.2026). A live code or a prepared package keeps the block visible.
+  const liveIssue = Boolean(issue && (issue.state === "claimed" || issue.state === "issued" && !expired));
+  if (!allowed || device.maintenance.state === "ready" && !liveIssue && !reusableJob) return null;
   const target = device.hostname || device.display_name || device.label || device.id;
   const completed = matchingJob && terminalJobs.includes(matchingJob.state);
   const unclaimedJob = matchingJob?.state === "awaiting_receipt" && matchingJob.attempt === 0;

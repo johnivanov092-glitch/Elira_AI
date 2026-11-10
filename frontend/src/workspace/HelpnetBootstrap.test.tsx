@@ -19,7 +19,7 @@ const code = "00000-00000-00000-00000-000000";
 const device: MaintenanceDeviceFields & { id: string; vpn_removal: null; hostname: string } = {
   id: pc, hostname: "HN-W11-LAB", vpn_removal: null, registration_state: "registered", registration_active: true,
   can_reregister: false, reregister_mode: null, eligibility_reason: "active", package_sync_required: false,
-  maintenance: { protocol: 1, source_ready: true, credential_ready: true, state: "ready", last_seen: now,
+  maintenance: { protocol: 1, source_ready: true, credential_ready: true, state: "offline", last_seen: now,
     inventory_revision: 1, capabilities: ["module.update"], components: [], job: null },
 };
 const issue = (overrides: Partial<HelpnetBootstrapIssue> = {}): HelpnetBootstrapIssue => ({
@@ -227,4 +227,27 @@ it("uses the existing Tauri opener with the HTTP installer URL instead of a WebV
   expect(fetch).not.toHaveBeenCalled(); expect(create).not.toHaveBeenCalled(); expect(api.download).not.toHaveBeenCalled();
   expect(api.fetch).not.toHaveBeenCalled(); expect(api.issue).not.toHaveBeenCalled();
   expect(api.replace).not.toHaveBeenCalled(); expect(api.revoke).not.toHaveBeenCalled();
+});
+
+it("stays out of the way while the module is on line, unless a code is live or a package is prepared", async () => {
+  const healthy = { ...device, maintenance: { ...device.maintenance, state: "ready" as const } };
+  await render(healthy);
+  expect(container.querySelector('[aria-label="Одноразовый код установки"]')).toBeNull();
+  expect(container.textContent).toBe("");
+  state = { protocol: 1, issue: issue() };
+  await act(async () => root.unmount()); root = createRoot(container);
+  await render(healthy, job("awaiting_receipt"));
+  expect(container.querySelector('[aria-label="Одноразовый код установки"]')).not.toBeNull();
+  expect(container.textContent).toContain("Код выдан");
+  state = { protocol: 1, issue: issue({ state: "revoked", can_replace: false, can_revoke: false }) };
+  await act(async () => root.unmount()); root = createRoot(container);
+  await render(healthy);
+  expect(container.querySelector('[aria-label="Одноразовый код установки"]')).toBeNull();
+  state = { protocol: 1, issue: null };
+  await act(async () => root.unmount()); root = createRoot(container);
+  await render(healthy, { ...job("awaiting_receipt"), request_id: "b".repeat(32) });
+  expect(container.textContent).toContain("Код будет выдан для уже подготовленного пакета");
+  await act(async () => root.unmount()); root = createRoot(container);
+  await render({ ...healthy, maintenance: { ...healthy.maintenance, state: "offline" as const } });
+  expect(button("Выдать одноразовый код")).toBeDefined();
 });
