@@ -6,6 +6,10 @@ from app.api.routes.code_agent_routes import router as code_agent_router
 from app.api.routes.drift import router as drift_router
 from app.api.routes.elira_state import router as elira_state_router
 from app.api.routes.event_bus_routes import router as event_bus_router
+from app.api.routes.helpnet import router as helpnet_router
+from app.api.routes.helpnet_maintenance import router as helpnet_maintenance_router
+from app.api.routes.helpnet_fleet import router as helpnet_fleet_router
+from app.api.routes.helpnet_updates import router as helpnet_updates_router
 from app.api.routes.library_sqlite import router as library_sqlite_router
 from app.api.routes.media_routes import router as media_router
 from app.api.routes.mcp_routes import router as mcp_router
@@ -30,6 +34,10 @@ ALL_ROUTERS = (
     advanced_router,
     skills_router,
     event_bus_router,
+    helpnet_router,
+    helpnet_maintenance_router,
+    helpnet_fleet_router,
+    helpnet_updates_router,
     workflow_router,
     voice_router,
     telegram_router,

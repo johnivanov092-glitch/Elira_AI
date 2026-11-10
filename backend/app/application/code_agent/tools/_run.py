@@ -83,6 +83,24 @@ def _agent_child_env(overrides: dict[str, str | None] | None = None) -> dict[str
             environment.pop(key, None)
         else:
             environment[key] = value
+    from app.application.agent_kernel.runtime_context import current_runtime_context
+
+    context = current_runtime_context()
+    device = str(context.get("helpnet_device") or "")
+    if device:
+        data_dir = str(context.get("helpnet_data_dir") or "")
+        shared_skills = str(context.get("helpnet_shared_skills") or "")
+        if not data_dir.strip() or not shared_skills.strip():
+            raise ValueError("Incomplete Helpnet child context")
+        # Route a shared skill's own state to this PC without changing the
+        # backend environment or the shared implementation/credential context.
+        # This is context routing under the same OS token, not a sandbox.
+        environment.update({
+            "ELIRA_DATA_DIR": str(Path(data_dir).resolve()),
+            "ELIRA_HELPNET_DEVICE": device,
+            "ELIRA_SHARED_SKILLS_ROOT": str(Path(shared_skills).resolve()),
+            "ELIRA_AGENT_RUNS_DIR": str(Path(data_dir).resolve() / "agent-runs"),
+        })
     return environment
 _INLINE_SCRIPT_FLAGS = frozenset({"-c", "-e", "--eval"})
 _WINDOWS_CREATE_BREAKAWAY_FROM_JOB = 0x01000000

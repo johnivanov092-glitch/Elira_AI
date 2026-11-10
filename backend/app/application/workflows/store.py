@@ -593,6 +593,7 @@ def list_workflow_runs(
     status: str | None = None,
     limit: int = 100,
     offset: int = 0,
+    code_agent_run_ids: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -602,6 +603,11 @@ def list_workflow_runs(
     if status:
         clauses.append("status = ?")
         params.append(status)
+    if code_agent_run_ids is not None:
+        code_ids = sorted(set(code_agent_run_ids))
+        placeholders = ",".join("?" for _ in code_ids)
+        clauses.append(f"json_extract(context_json, '$.code_agent_run_id') IN ({placeholders})" if code_ids else "0")
+        params.extend(code_ids)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
     with _connect(db_path) as connection:
@@ -869,6 +875,7 @@ def list_workflow_requests(
     status: str | None = None,
     limit: int = 100,
     offset: int = 0,
+    code_agent_run_ids: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -880,6 +887,14 @@ def list_workflow_requests(
     elif status:
         clauses.append("status = ?")
         params.append(status)
+    if code_agent_run_ids is not None:
+        code_ids = sorted(set(code_agent_run_ids))
+        placeholders = ",".join("?" for _ in code_ids)
+        clauses.append(
+            "run_id IN (SELECT run_id FROM workflow_runs WHERE "
+            f"json_extract(context_json, '$.code_agent_run_id') IN ({placeholders}))" if code_ids else "0"
+        )
+        params.extend(code_ids)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with _connect(db_path) as connection:
         total_row = connection.execute(

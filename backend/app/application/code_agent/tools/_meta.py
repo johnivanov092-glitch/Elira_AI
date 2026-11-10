@@ -210,6 +210,15 @@ def tool_delegate_task(
         }
 
     subagent_run_id = str(started.get("subagent_run_id") or "").strip()
+    from app.application.it_ops.helpnet_agent import device_for_root
+    if device_for_root(project_root):
+        from app.infrastructure.it_ops import support
+        try:
+            support.bind_child_agent_run(subagent_run_id, parent_run_id)
+        except support.Rejected as exc:
+            task_service.finish_subagent_run(subagent_run_id=subagent_run_id, status="failed",
+                                            result_text="", error=str(exc))
+            return {"ok": False, "error": "helpnet_scope", "text": str(exc)}
     result_text = ""
     error = ""
     ok = False

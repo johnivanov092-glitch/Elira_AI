@@ -18,6 +18,7 @@ def connect_sqlite(
     timeout: float = DEFAULT_SQLITE_TIMEOUT_SECONDS,
     row_factory: type[sqlite3.Row] | None = sqlite3.Row,
     journal_mode: str | None = DEFAULT_SQLITE_JOURNAL_MODE,
+    read_only: bool = False,
 ) -> sqlite3.Connection:
     path = Path(db_path)
     if not str(path).strip():
@@ -31,13 +32,16 @@ def connect_sqlite(
         if normalized_journal_mode not in _SUPPORTED_JOURNAL_MODES:
             raise ValueError(f"Unsupported sqlite journal mode: {journal_mode}")
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(str(path), timeout=timeout)
+    if read_only:
+        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", timeout=timeout, uri=True)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(str(path), timeout=timeout)
 
     if row_factory is not None:
         connection.row_factory = row_factory
 
-    if normalized_journal_mode is None:
+    if read_only or normalized_journal_mode is None:
         return connection
 
     try:

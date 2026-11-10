@@ -9,7 +9,7 @@
 import React, { createContext, useContext, useState, useCallback, type ReactNode } from "react";
 import { Globe } from "lucide-react";
 import type { SourceCitation } from "../api/codeAgent";
-import { buildApiUrl } from "../api/client";
+import { buildApiUrl, type ApiTransport } from "../api/client";
 import { isLocalApiAssetUrl } from "../api/apiUtils";
 import { displayHostname } from "../ui/urlDisplay";
 import { DownloadLink } from "./DownloadLink";
@@ -32,9 +32,21 @@ type CodeBlockProps = {
 type MarkdownRendererProps = {
   content?: unknown;
   citations?: SourceCitation[];
+  apiTransport?: ApiTransport;
 };
 
 const CitationContext = createContext<SourceCitation[] | undefined>(undefined);
+const AssetTransportContext = createContext<ApiTransport | undefined>(undefined);
+
+function ApiImage({ url, alt }: { url: string; alt: string }) {
+  const transport = useContext(AssetTransportContext);
+  return <img src={buildApiUrl(url, transport)} alt={alt} className="md-image" loading="lazy" />;
+}
+
+function ApiDownload({ url, name }: { url: string; name: string }) {
+  const transport = useContext(AssetTransportContext);
+  return <DownloadLink url={url} name={name} transport={transport} className="md-link md-download-btn">📥 {name}</DownloadLink>;
+}
 
 function SourceReference({ id }: { id: string }) {
   const citations = useContext(CitationContext);
@@ -81,7 +93,7 @@ const INLINE_PATTERNS: InlinePattern[] = [
   { re: /!\[([^\]]*)\]\(([^)]+)\)/, render: (m, k) => {
     const raw = m[2].trim();
     if (raw.startsWith("/") && !raw.startsWith("//") && isLocalApiAssetUrl(raw)) {
-      return <img key={k} src={buildApiUrl(raw)} alt={m[1]} className="md-image" loading="lazy" />;
+      return <ApiImage key={k} url={raw} alt={m[1]} />;
     }
     if (/^https?:\/\//i.test(raw)) {
       return <ExternalBrowserLink key={k} href={raw} className="md-link">🖼 {m[1] || displayHostname(raw)}</ExternalBrowserLink>;
@@ -92,7 +104,7 @@ const INLINE_PATTERNS: InlinePattern[] = [
     const url = m[2]; const label = m[1];
     if (isLocalApiAssetUrl(url)) {
       const displayName = isFilename(label) ? label : (extractFilename(url) || label);
-      return <DownloadLink key={k} url={url} name={displayName} className="md-link md-download-btn">📥 {displayName}</DownloadLink>;
+      return <ApiDownload key={k} url={url} name={displayName} />;
     }
     return <ExternalBrowserLink key={k} href={url} className="md-link">{label}</ExternalBrowserLink>;
   }},
@@ -306,7 +318,7 @@ function parseTableAlign(sepLine: string): (("left" | "center" | "right") | null
 }
 
 // ─── Главный компонент (React.memo) ────────────────────────────
-function MarkdownRendererInner({ content, citations }: MarkdownRendererProps) {
+function MarkdownRendererInner({ content, citations, apiTransport }: MarkdownRendererProps) {
   if (!content) return null;
 
   const text = normalizeStructuredMarkdown(stripOuterCodeFence(String(content)));
@@ -439,7 +451,7 @@ function MarkdownRendererInner({ content, citations }: MarkdownRendererProps) {
     }
   }
 
-  return <CitationContext.Provider value={citations}><div className="md-root">{elements}</div></CitationContext.Provider>;
+  return <AssetTransportContext.Provider value={apiTransport}><CitationContext.Provider value={citations}><div className="md-root">{elements}</div></CitationContext.Provider></AssetTransportContext.Provider>;
 }
 
 export default React.memo(MarkdownRendererInner);

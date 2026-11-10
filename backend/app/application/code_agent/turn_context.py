@@ -232,6 +232,9 @@ class TurnContext:
 
     def _past_task_hints(self) -> str:
         """1-3 earlier tasks of this project, or of the chat sandbox for chats."""
+        from app.application.it_ops.helpnet_agent import device_for_root
+        if device_for_root(self.root):
+            return ""
         scratch = _scratch_workspace_root()
         if scratch is not None and _is_scratch_workspace(self.root):
             def same_place(raw: str) -> bool:
@@ -289,6 +292,11 @@ class TurnContext:
     def add_guidance(self, *, schemas: list[dict], download_requested: bool,
                       task_instructions: str, step: int, work_started: bool = True) -> None:
         guidance = task_guidance_blocks({_schema_tool_name(schema) for schema in schemas})
+        from app.application.it_ops.helpnet_agent import device_for_root
+        device = device_for_root(self.root)
+        if device:
+            # Local project/terminal instructions describe the operator's PC.
+            guidance.pop("project", None)
         if not work_started:
             guidance.pop("work", None)
         if download_requested or "resources" in guidance:
@@ -430,6 +438,10 @@ class TurnContext:
 
         result = tool_read_file(self.root, path=str(path), limit=400)
         text = str(result.get("text") or "")
+        if result.get("ok") and result.get("read_page"):
+            # This attachment has its own smaller budget. Do not carry a page
+            # cursor claiming characters that its later excerpt may omit.
+            return text.partition("\n")[2].rpartition("\n[read_file ")[0]
         return text if result.get("ok") and not text.startswith("[") else ""
 
     def activate_skill_result(self, *, name: str, args: dict, tool_meta: dict, status: str):

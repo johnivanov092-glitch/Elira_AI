@@ -41,4 +41,19 @@ describe("accepted text speech", () => {
     expect(fake.synthesize.mock.calls.map(call => call[0])).toEqual(speechChunks(text));
     expect(revoke).toHaveBeenCalledTimes(speechChunks(text).length);
   });
+  it("keeps every private speech chunk on its explicit transport", async () => {
+    fake.synthesize.mockReset().mockResolvedValue(new Blob());
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:private-speech");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.stubGlobal("Audio", class {
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      pause() {}
+      async play() { queueMicrotask(() => this.onended?.()); }
+    });
+    const transport = Object.freeze({ baseUrl: "http://127.0.0.1:8742" });
+    expect(await speak("Слова ".repeat(800), transport)).toBe(true);
+    expect(fake.synthesize.mock.calls.length).toBeGreaterThan(1);
+    expect(fake.synthesize.mock.calls.every(call => call[2] === transport)).toBe(true);
+  });
 });

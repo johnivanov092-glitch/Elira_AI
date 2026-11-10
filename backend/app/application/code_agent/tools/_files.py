@@ -4,6 +4,7 @@ import glob as globlib
 from pathlib import Path
 from typing import Any, Iterable
 
+from app.application.code_agent.read_file_pages import ReadPageError, build_read_file_page
 from app.application.code_agent.tools._sandbox import SandboxError, _resolve_safe
 from app.core.file_types import AUDIO_EXTS, VIDEO_EXTS
 
@@ -257,6 +258,7 @@ def tool_read_file(
     path: str,
     offset: int = 0,
     limit: int = 2000,
+    cursor: str | None = None,
 ) -> dict[str, Any]:
     from app.application.agent_kernel.runtime_context import current_runtime_context
     context = current_runtime_context()
@@ -323,15 +325,14 @@ def tool_read_file(
         text = raw.decode("cp1252", errors="replace")
 
     text = _to_text_newlines(text)
-    lines = text.splitlines(keepends=True)
-    start = max(0, int(offset))
-    end = start + max(1, int(limit))
-    selected = lines[start:end]
-    numbered = "".join(f"{i + 1 + start:>5}\t{ln}" for i, ln in enumerate(selected))
-    suffix = "" if end >= len(lines) else f"\n[... truncated at line {end} of {len(lines)}]"
+    try:
+        page = build_read_file_page(raw, text, offset=offset, limit=limit, cursor=cursor)
+    except ReadPageError as exc:
+        return {"ok": False, "error": exc.code, "text": f"ERROR: {exc}",
+                "sha256": exc.sha256, "touched_path": path}
     return {
         "ok": True,
-        "text": numbered + suffix,
+        **page,
         "touched_path": path,
     }
 

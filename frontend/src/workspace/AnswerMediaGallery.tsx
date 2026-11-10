@@ -1,11 +1,12 @@
 import { ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { fetchCodeAgentImage, type AnswerMediaItem } from "../api/codeAgent";
+import type { ApiTransport } from "../api/client";
 import { ExternalBrowserLink } from "../components/ExternalLink";
 
 const EMPTY_PIXEL = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
 
-function ProxiedAnswerImage({ item, onError }: { item: AnswerMediaItem; onError: () => void }) {
+function ProxiedAnswerImage({ item, onError, apiTransport }: { item: AnswerMediaItem; onError: () => void; apiTransport?: ApiTransport }) {
   const [src, setSrc] = useState(EMPTY_PIXEL);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
@@ -17,7 +18,7 @@ function ProxiedAnswerImage({ item, onError }: { item: AnswerMediaItem; onError:
       onErrorRef.current();
       controller.abort();
     }, 15_000);
-    void fetchCodeAgentImage(item.url, controller.signal)
+    void fetchCodeAgentImage(item.url, controller.signal, apiTransport)
       .then((blob) => {
         if (!blob.type.startsWith("image/")) throw new Error("answer image is not an image");
         objectUrl = URL.createObjectURL(blob);
@@ -32,7 +33,7 @@ function ProxiedAnswerImage({ item, onError }: { item: AnswerMediaItem; onError:
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [item.url]);
+  }, [item.url, apiTransport]);
 
   return (
     <img
@@ -47,7 +48,7 @@ function ProxiedAnswerImage({ item, onError }: { item: AnswerMediaItem; onError:
   );
 }
 
-export function AnswerMediaGallery({ media }: { media: AnswerMediaItem[] }) {
+export function AnswerMediaGallery({ media, apiTransport }: { media: AnswerMediaItem[]; apiTransport?: ApiTransport }) {
   const [failed, setFailed] = useState<Set<string>>(() => new Set());
   const visible = media.filter((item) => item.type === "image" && !failed.has(item.url));
   if (!visible.length) return null;
@@ -67,6 +68,7 @@ export function AnswerMediaGallery({ media }: { media: AnswerMediaItem[] }) {
           <div className="aspect-[4/3] overflow-hidden bg-hover">
             <ProxiedAnswerImage
               item={item}
+              apiTransport={apiTransport}
               onError={() => setFailed((current) => new Set(current).add(item.url))}
             />
           </div>

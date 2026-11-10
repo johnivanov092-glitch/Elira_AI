@@ -57,6 +57,8 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 }
 
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
+    // The application tray must remain available even if the optional companion cannot open.
+    tray(app)?;
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title(TITLE)
         .inner_size(WIDTH, HEIGHT)
@@ -72,7 +74,6 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     place_bottom_right(&window);
     let _ = window.set_ignore_cursor_events(true);
     let _ = window.show();
-    tray(app)?;
     if let Err(error) = app.global_shortcut().register(explain_shortcut()) {
         eprintln!("[Elira] Ctrl+Shift+E is not available: {error}");
     }
@@ -91,26 +92,62 @@ fn place_bottom_right(window: &WebviewWindow) {
 
 fn tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open-main", "Открыть Elira", true, None::<&str>)?;
+    let helpnet = MenuItem::with_id(app, "open-helpnet", "Открыть Helpnet", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "companion-toggle", "Показать или спрятать Элиру", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?, &toggle])?;
+    let menu = Menu::with_items(app, &[&open, &helpnet, &PredefinedMenuItem::separator(app)?, &toggle])?;
     let mut builder = TrayIconBuilder::with_id("elira")
         .tooltip("Elira")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open-main" => show_main(app),
+            "open-helpnet" => {
+                if let Err(error) = crate::show_helpnet_window(app) {
+                    eprintln!("[Elira] Could not open Helpnet from tray: {error}");
+                }
+            },
             "companion-toggle" => toggle_companion(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                toggle_companion(tray.app_handle());
+                show_main(tray.app_handle());
             }
         });
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
     builder.build(app)?;
+    Ok(())
+}
+
+/// Helpnet has its own visible restore target instead of relying on Elira's tray menu.
+pub fn ensure_helpnet_tray(app: &AppHandle) -> tauri::Result<()> {
+    if app.tray_by_id("helpnet").is_some() {
+        return Ok(());
+    }
+    let open = MenuItem::with_id(app, "restore-helpnet", "Открыть Helpnet", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open])?;
+    TrayIconBuilder::with_id("helpnet")
+        .tooltip("Helpnet")
+        .icon(tauri::include_image!("icons/helpnet.png"))
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "restore-helpnet" {
+                if let Err(error) = crate::show_helpnet_window(app) {
+                    eprintln!("[Helpnet] Could not restore the window from tray: {error}");
+                }
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                if let Err(error) = crate::show_helpnet_window(tray.app_handle()) {
+                    eprintln!("[Helpnet] Could not restore the window from tray: {error}");
+                }
+            }
+        })
+        .build(app)?;
     Ok(())
 }
 
@@ -124,11 +161,18 @@ fn toggle_companion(app: &AppHandle) {
     }
 }
 
-fn show_main(app: &AppHandle) {
+pub fn restore_window(window: &WebviewWindow) -> tauri::Result<()> {
+    window.set_skip_taskbar(false)?;
+    window.unminimize()?;
+    window.show()?;
+    window.set_focus()
+}
+
+pub fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        if let Err(error) = restore_window(&window) {
+            eprintln!("[Elira] Could not restore the main window: {error}");
+        }
     }
 }
 

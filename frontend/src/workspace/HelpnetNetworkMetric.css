@@ -1,0 +1,7 @@
+.helpnet-network-metric { margin-top: 16px; padding: 14px; border: 1px solid var(--border-color, #3b3b3b); border-radius: 10px; min-width: 0; overflow-wrap: anywhere; }
+.helpnet-network-metric h4 { margin: 0 0 8px; }
+.helpnet-network-metric label { display: grid; gap: 6px; margin: 10px 0; }
+.helpnet-network-metric input, .helpnet-network-metric select { box-sizing: border-box; width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--border-color, #444); border-radius: 6px; color: inherit; background: var(--input-bg, #242424); }
+.helpnet-network-metric dl { display: grid; gap: 4px; }
+.helpnet-network-metric dt { color: var(--text-muted, #aaa); }
+.helpnet-network-metric dd { margin: 0 0 6px; }

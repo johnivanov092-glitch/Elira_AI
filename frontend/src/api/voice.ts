@@ -1,6 +1,6 @@
 // voice.ts — TTS API (Living Persona step D, slice 1).
 
-import { request, safeRequest } from "./client";
+import { request, safeRequest, type ApiTransport } from "./client";
 
 export type VoiceStatus = {
   ok: boolean;
@@ -22,12 +22,12 @@ export async function listVoices(): Promise<string[]> {
 }
 
 /** Synthesize speech → WAV blob. Throws on failure (caller decides what to do). */
-export async function synthesizeSpeech(text: string, voice?: string): Promise<Blob> {
+export async function synthesizeSpeech(text: string, voice?: string, transport?: ApiTransport): Promise<Blob> {
   return request<Blob>("/api/voice/tts", {
     method: "POST",
     body: voice ? { text, voice } : { text },
     responseType: "blob",
-  });
+  }, transport);
 }
 
 /** Transcribe an audio blob → text via the self-hosted whisper service. */

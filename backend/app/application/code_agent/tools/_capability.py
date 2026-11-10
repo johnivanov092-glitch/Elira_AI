@@ -24,8 +24,18 @@ def tool_capability_load(*, group: str) -> dict[str, Any]:
         }
     from app.application.agent_kernel.runtime_context import current_runtime_context
 
+    context = current_runtime_context()
     try:
-        visible = json.loads(current_runtime_context().get("visible_builtin_tools", "[]"))
+        excluded = json.loads(context.get("excluded_builtin_tools", "[]"))
+    except (TypeError, ValueError):
+        excluded = []
+    if isinstance(excluded, list):
+        tools = tools.difference(name for name in excluded if isinstance(name, str))
+    if not tools:
+        return {"ok": False, "error": "capability_unavailable",
+                "text": f"Группа '{normalized}' не входит в контекст этого прогона."}
+    try:
+        visible = json.loads(context.get("visible_builtin_tools", "[]"))
     except (TypeError, ValueError):
         visible = []
     if isinstance(visible, list) and tools.issubset({name for name in visible if isinstance(name, str)}):

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { streamCodeAgent } from "./codeAgent";
+import { cancelCodeAgent, resumeCodeAgent, streamCodeAgent } from "./codeAgent";
 import type { ReasoningEffort } from "./codeAgent";
 import type { ResourceRef } from "./resources";
 
@@ -12,6 +12,24 @@ function emptyStreamResponse(): Response {
 
 describe("streamCodeAgent request body — resource boundary", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("retains the selected Helpnet device on stream, resume and Stop", async () => {
+    const device = "client-" + "a".repeat(24);
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : {} });
+      return String(url).endsWith("/cancel")
+        ? new Response(JSON.stringify({ ok: true, found: true, run_id: "test", state: "stopped" }))
+        : emptyStreamResponse();
+    });
+    await streamCodeAgent({ message: "hostname", projectRoot: "", helpnetDevice: device, autoRemember: false });
+    await resumeCodeAgent("test", { helpnetDevice: device });
+    await cancelCodeAgent("test", device);
+    expect(calls[0].body.helpnet_device).toBe(device);
+    expect(calls[0].body.auto_remember).toBe(false);
+    expect(calls[1].url).toContain("/resume?helpnet_device=" + device);
+    expect(calls[2].body).toEqual({ run_id: "test", helpnet_device: device });
+  });
 
   async function capture(
     resources: ResourceRef[],

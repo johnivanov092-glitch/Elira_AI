@@ -1,0 +1,85 @@
+"""Device-scoped adapter within the canonical registry and ToolExecutor."""
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+from app.application.code_agent import task_skills
+from app.application.code_agent.capabilities import CAPABILITY_GROUPS
+from app.application.agent_kernel.runtime_context import bind_runtime_context, current_runtime_context
+from app.application.it_ops import helpnet_diagnostics
+from app.application.tool_providers.builtin import BuiltinToolProvider
+from app.infrastructure.it_ops import support
+
+
+_GLOBAL_CONTEXT_TOOLS = frozenset({"memory", "library", "recall"})
+_SSH_SCHEMA = {"type": "function", "function": {
+    "name": "ssh_run_ps",
+    "description": "Run a PowerShell script on THIS registered Helpnet PC via pinned SSH. The server binds the destination and credentials; no host parameter. Returns verified hostname, output and exit code.",
+    "parameters": {"type": "object", "properties": {
+        "script": {"type": "string", "minLength": 1, "maxLength": 32000},
+        "timeout": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30}},
+        "required": ["script"], "additionalProperties": False},
+}}
+
+
+class HelpnetToolProvider:
+    name = "helpnet"
+
+    def __init__(self, root: Path, device: str, tool_names=None):
+        self.root, self.device = root.resolve(), device
+        selected = None if tool_names is None else set(tool_names) - _GLOBAL_CONTEXT_TOOLS
+        self.builtin = BuiltinToolProvider(self.root, selected)
+
+    def is_enabled(self):
+        return True
+
+    def get_schemas(self):
+        schemas = deepcopy(self.builtin.get_schemas())
+        schemas = [s for s in schemas if s["function"]["name"] not in _GLOBAL_CONTEXT_TOOLS]
+        for schema in schemas:
+            function = schema["function"]
+            if function["name"] == "capability_load":
+                function["description"] = (
+                    "Load a shared tool group for this PC chat. Global memory/RAG is excluded.\n"
+                    + "\n".join(
+                        f"- {group}: {', '.join(sorted(names - _GLOBAL_CONTEXT_TOOLS))}"
+                        for group, names in CAPABILITY_GROUPS.items()
+                        if names - _GLOBAL_CONTEXT_TOOLS
+                    )
+                )
+                function["parameters"]["properties"]["group"]["enum"] = [
+                    group for group, names in CAPABILITY_GROUPS.items() if names - _GLOBAL_CONTEXT_TOOLS
+                ]
+        return [*schemas, _SSH_SCHEMA]
+
+    def owns(self, name):
+        return name == "ssh_run_ps" or self.builtin.owns(name)
+
+    def dispatch(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        support.target(self.device)
+        if name == "ssh_run_ps":
+            if set(args) - {"script", "timeout"}:
+                return self._refuse("SSH-цель и учётные данные определяются сервером.")
+            try:
+                value = helpnet_diagnostics.invoke(self.device, "powershell", args)
+            except helpnet_diagnostics.SshSetupRequired as exc:
+                return helpnet_diagnostics.ssh_setup_request(exc)
+            return {"ok": value["exit_code"] == 0, "text": json.dumps(value, ensure_ascii=False),
+                    "exit_code": value["exit_code"], "touched_host": value["hostname"]}
+        if name in _GLOBAL_CONTEXT_TOOLS or name == "capability_load" and args.get("group") == "memory":
+            return self._refuse("Общая память, библиотека и RAG не входят в контекст ПК. Заметки этого чата сохраняйте в его рабочей папке.")
+        with bind_runtime_context({
+            **current_runtime_context(), "helpnet_device": self.device,
+            "helpnet_data_dir": str(self.root / "context-data"),
+            "helpnet_workspace": str(self.root),
+            "helpnet_shared_skills": str(task_skills.SKILLS_ROOT),
+            "excluded_builtin_tools": json.dumps(sorted(_GLOBAL_CONTEXT_TOOLS)),
+        }):
+            return self.builtin.dispatch(name, args)
+
+    @staticmethod
+    def _refuse(text):
+        return {"ok": False, "error": "helpnet_scope", "text": text}

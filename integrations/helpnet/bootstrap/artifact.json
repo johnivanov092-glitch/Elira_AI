@@ -1,0 +1,14 @@
+{
+  "builder_sha256": "9f33a3c094da3017fba71ca01a48d4d5337976cecd37b0dfbeea540b56d9b3d4",
+  "compiler_sha256": "aae1db57f898ca8bda18590c56f86ced6d0ead80c22033b76fdfe9119706f116",
+  "filename": "Helpnet-Setup.exe",
+  "inputs": {
+    "HelpnetSetup.cs": "d979d23761c68238c266cc7940eb1bbd1af5c7dce3d46e6d074e02cd5b8c80e8",
+    "HelpnetSetup.manifest": "f5775d5c6af83eb46fb4401c69d1262e7ce7dd02e1236f9bbf14b7f7c3572f12",
+    "transport.json": "b45ad12f73ffcd6749e7717338403f20c17bd3d4f56fad10116f9f0388e73c55"
+  },
+  "protocol": 1,
+  "sha256": "be951e10dc8865d66731409c23971055fc9866016db2adbe2fb1fdfad1b32dd3",
+  "signing": "unsigned",
+  "size": 79872
+}

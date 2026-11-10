@@ -20,6 +20,7 @@ import { toWireResource, type ResourceAttachment } from "../api/resources";
 import type { AgentTurnData, FileEntry, RunControlState, Turn } from "./types";
 import { latestUserTaskLabel } from "./taskHistory";
 import { isAcceptedAnswer } from "./answerLifecycle";
+import { HELPNET_TRANSPORT } from "../api/helpnet";
 
 /**
  * Background run manager.
@@ -62,6 +63,9 @@ type Listener = () => void;
 export type PersistFn = (snapshot: RunSnapshot) => void;
 
 type RunEntry = {
+  /** Immutable private context; never registers a main-chat persistence hook. */
+  helpnetDevice?: string;
+  lastStoppedRunId?: string;
   snapshot: RunSnapshot;
   abort: AbortController | null;
   runId: string | null;
@@ -221,7 +225,9 @@ export function subscribe(sessionId: string, listener: Listener): () => void {
     entry.listeners.delete(listener);
     // Keep finished/idle entries with no listeners from leaking forever, but
     // never drop one that is still running in the background.
-    if (entry.listeners.size === 0 && !entry.snapshot.running && entry.runId == null) {
+    // Private journals may lag a confirmed Stop. Keep the device cache across
+    // view detach so an unavailable poll cannot erase output before coverage.
+    if (!entry.helpnetDevice && entry.listeners.size === 0 && !entry.snapshot.running && entry.runId == null) {
       _runs.delete(sessionId);
     }
   };
@@ -239,7 +245,50 @@ function stopUnconfirmed(snapshot: RunSnapshot): boolean {
 /** Register where a finished run should be persisted. Re-set whenever the
  *  active session's persist closure changes (it captures project/model). */
 export function setPersist(sessionId: string, persist: PersistFn | null): void {
+  if (sessionId.startsWith("helpnet:") && persist) throw new Error("Helpnet history belongs to the operator, not the main chat store.");
   ensureEntry(sessionId).persist = persist;
+}
+
+/** Reuse the canonical stream owner with the operator's immutable device scope. */
+export function bindHelpnetScope(sessionId: string, device: string): void {
+  if (!/^client-[a-f0-9]{24}$/.test(device) || sessionId !== `helpnet:${device}`) throw new Error("Invalid Helpnet run scope.");
+  const entry = ensureEntry(sessionId);
+  if ((entry.helpnetDevice && entry.helpnetDevice !== device) || entry.persist) throw new Error("Helpnet run scope cannot change.");
+  entry.helpnetDevice = device;
+}
+
+function requireScope(sessionId: string, entry: RunEntry): void {
+  if (sessionId.startsWith("helpnet:") && entry.helpnetDevice !== sessionId.slice(8)) throw new Error("Helpnet transport is not bound.");
+}
+
+/** Read-only replay through the SAME event projection as the live stream owner. */
+export function projectHelpnetJournal(device: string, runId: string, events: CodeAgentStreamEvent[], resumable: boolean): RunSnapshot {
+  const id = `helpnet-agent:${runId}`;
+  const entry: RunEntry = { snapshot: { ...emptySnapshot(), running: true,
+    turns: [{ kind: "agent", id, runId, text: "", toolCalls: [], running: true, answerState: "draft" }] },
+    helpnetDevice: device, abort: null, runId, activeAgentId: id, listeners: new Set(), persist: null,
+    persistedAtDone: false, lastMode: "code" };
+  const lastDone = events.map(event => event.type).lastIndexOf("done");
+  wire(entry, id, async handlers => {
+    handlers.onRunId?.(runId);
+    events.forEach((event, index) => { if (event.type !== "done" || index === lastDone) handlers.onEvent?.(event); });
+  });
+  return { ...entry.snapshot, running: false, runControlState: "idle", cancelError: null,
+    turns: entry.snapshot.turns.map(turn => turn.kind === "agent" ? { ...turn, running: false,
+      reasoningActive: false, resumable, answerState: turn.answerState === "accepted" ? "accepted" : "interrupted" } : turn) };
+}
+
+/** Hydration can adopt a remote control token, but never opens/resumes a stream. */
+export function hydrateHelpnetSnapshot(sessionId: string, device: string, snapshot: RunSnapshot, remoteRunId?: string): void {
+  bindHelpnetScope(sessionId, device);
+  const entry = ensureEntry(sessionId);
+  if (entry.abort || stopUnconfirmed(entry.snapshot)) return;
+  const remote = remoteRunId && remoteRunId !== entry.lastStoppedRunId ? remoteRunId : null;
+  entry.snapshot = { ...snapshot, running: Boolean(remote), runControlState: remote ? "running" : entry.snapshot.runControlState === "stopped" ? "stopped" : "idle" };
+  entry.runId = remote;
+  entry.activeAgentId = remote ? snapshot.turns.find(turn => turn.kind === "agent" && turn.runId === remote)?.id || null : null;
+  entry.lastMode = "code";
+  notify(entry);
 }
 
 // ── Seeding / restoring ─────────────────────────────────────────────────────
@@ -546,7 +595,10 @@ export async function steer(sessionId: string, text: string): Promise<void> {
   const pending = entry.pendingInput;
   const requestId = pending?.runId === runId && pending.text === msg ? pending.requestId : crypto.randomUUID().replace(/-/g, "");
   entry.pendingInput = { runId, requestId, text: msg };
-  const receipt = await sendCodeAgentInput(runId, sessionId, requestId, msg);
+  requireScope(sessionId, entry);
+  const receipt = entry.helpnetDevice
+    ? await sendCodeAgentInput(runId, sessionId, requestId, msg, entry.helpnetDevice, HELPNET_TRANSPORT)
+    : await sendCodeAgentInput(runId, sessionId, requestId, msg);
   recordUserInput(entry, agentId, runId, receipt);
   if (entry.pendingInput?.requestId === requestId) entry.pendingInput = undefined;
 }
@@ -573,6 +625,8 @@ export function send(args: SendArgs): void {
   const { sessionId, text, mode, projectRoot, model, resources, permissionMode, reasoningEffort } = args;
   const msg = text.trim();
   const entry = ensureEntry(sessionId);
+  requireScope(sessionId, entry);
+  if (entry.helpnetDevice && resources?.length) throw new Error("Attachments are not supported in this Helpnet composer.");
   if (!msg || entry.snapshot.running || stopUnconfirmed(entry.snapshot)) return;
 
   const history: ConversationMessage[] = [];
@@ -664,12 +718,15 @@ export function send(args: SendArgs): void {
     streamCodeAgent({ message: msg, projectRoot, model, mode, conversationHistory: history, resources: readyResources, sessionId, permissionMode, reasoningEffort, runId: entry.runId || undefined,
       historyRunId,
       sourceRunIds: entry.snapshot.turns.filter((t): t is AgentTurnData => t.kind === "agent" && isAcceptedAnswer(t) && Boolean(t.citations?.length && t.runId)).map(t => t.runId!).slice(-8),
+      ...(entry.helpnetDevice ? { helpnetDevice: entry.helpnetDevice, transport: HELPNET_TRANSPORT,
+        projectRoot: "", autoRemember: false, resources: undefined } : {}),
       ...handlers }));
 }
 
 /** Resume a persisted interrupted/partial run for a session's agent turn. */
 export function resume(sessionId: string, agentId: string, runId: string): void {
   const entry = ensureEntry(sessionId);
+  requireScope(sessionId, entry);
   if (entry.snapshot.running || stopUnconfirmed(entry.snapshot)) return;
   entry.runId = runId;
   entry.runReady = false;
@@ -685,13 +742,15 @@ export function resume(sessionId: string, agentId: string, runId: string): void 
       ? { ...t, running: true, reasoningActive: false, answerState: "draft", error: undefined, resumable: false, runControlState: "running", cancelError: null }
       : t)),
   }));
-  wire(entry, agentId, (handlers) => resumeCodeAgent(runId, handlers));
+  wire(entry, agentId, (handlers) => resumeCodeAgent(runId, { ...handlers,
+    ...(entry.helpnetDevice ? { helpnetDevice: entry.helpnetDevice, transport: HELPNET_TRANSPORT } : {}) }));
 }
 
 /** Freeze output immediately; retain ownership until every cleanup is confirmed. */
 export function stop(sessionId: string): Promise<void> {
   const entry = _runs.get(sessionId);
   if (!entry) return Promise.resolve();
+  requireScope(sessionId, entry);
   if (entry.cancellation) return entry.cancellation;
   if (!entry.snapshot.running && !stopUnconfirmed(entry.snapshot)) return Promise.resolve();
   const rid = entry.runId;
@@ -708,6 +767,7 @@ export function stop(sessionId: string): Promise<void> {
   }));
   entry.persist?.(entry.snapshot);
   const finish = () => {
+    entry.lastStoppedRunId = rid || undefined;
     entry.cancellation = undefined;
     entry.abort = null;
     entry.runId = null;
@@ -743,7 +803,9 @@ export function stop(sessionId: string): Promise<void> {
           ready();
         });
       }
-      const result = await cancelCodeAgent(rid);
+      const result = entry.helpnetDevice
+        ? await cancelCodeAgent(rid, entry.helpnetDevice, HELPNET_TRANSPORT)
+        : await cancelCodeAgent(rid);
       if (!result.ok || result.state !== "stopped" || result.run_id !== rid) {
         throw new Error(result.error || "Сервер не подтвердил очистку ресурсов прогона.");
       }
@@ -787,6 +849,7 @@ export function appendFilesTurn(sessionId: string, names: { name: string; isImag
 /** Move a session's live run state to a new id (used when a lazily-created
  *  session id replaces the temporary "scratch" key after the first send). */
 export function rekey(fromId: string, toId: string): void {
+  if (fromId.startsWith("helpnet:") || toId.startsWith("helpnet:")) throw new Error("Helpnet runs cannot enter the main session store.");
   if (fromId === toId) return;
   const entry = _runs.get(fromId);
   if (!entry) return;

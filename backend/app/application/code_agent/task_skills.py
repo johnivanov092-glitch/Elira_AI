@@ -14,6 +14,7 @@ import datetime
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -29,7 +30,7 @@ from app.core.redaction import redact_text
 
 logger = logging.getLogger(__name__)
 BUILTIN_SKILLS = ROOT_DIR / "skills"
-SKILLS_ROOT = DATA_DIR / "skills"
+SKILLS_ROOT = Path(os.getenv("ELIRA_SHARED_SKILLS_ROOT") or (DATA_DIR / "skills")).resolve()
 LEGACY_DEVELOPMENT = DATA_DIR / "skill_development"
 LEGACY_ADVISOR = DATA_DIR / "skill_advisor"
 MAX_FILE_BYTES = 24_000
@@ -86,6 +87,12 @@ def ensure_skills_root() -> Path:
     pipeline move in with their active version. The retired data folders then go
     to data/archive. Idempotent and cheap once everything is in place.
     """
+    if os.getenv("ELIRA_SHARED_SKILLS_ROOT"):
+        if not SKILLS_ROOT.is_dir():
+            raise FileNotFoundError("The shared Elira skill catalog is unavailable")
+        # A support deployment consumes the live catalog without seeding,
+        # archiving or committing another deployment's skill state.
+        return SKILLS_ROOT
     SKILLS_ROOT.mkdir(parents=True, exist_ok=True)
     sources: dict[str, Path] = {}
     if BUILTIN_SKILLS.is_dir():

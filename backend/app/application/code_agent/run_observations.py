@@ -5,10 +5,11 @@ from typing import Any
 from pathlib import Path
 
 from app.application.code_agent.command_progress import CommandProgress
+from app.application.code_agent.read_file_pages import validated_read_page
 from app.application.code_agent.run_evidence import RunEvidence
 from app.application.code_agent.task_outcomes import TaskOutcome
 from app.application.code_agent.taskspec import (
-    CriteriaTracker, executed_ssh_verification, merge_task_spec, task_requirements,
+    CriteriaTracker, _normalized_target, executed_ssh_verification, merge_task_spec, task_requirements,
 )
 
 _DEFAULT_CALL_ARGS = object()
@@ -43,6 +44,10 @@ class RunObservations:
                  initial_sources: list[dict[str, Any]] | None = None):
         self.evidence = RunEvidence(sources=initial_sources or [], operations_complete=not resume)
         self.project_root: Path | None = None
+        # Observation-only coverage of delivered text, not cached model context.
+        # It survives compaction in this object. Resume starts without spans;
+        # existing historical criteria receipts keep their established meaning.
+        self._read_coverage: dict[str, dict[str, Any]] = {}
         self.task_spec = task_spec
         self.criteria = CriteriaTracker.from_spec(task_spec)
         self.outcome = TaskOutcome(durable_state.get("task_outcome"))
@@ -125,8 +130,54 @@ class RunObservations:
             fields["recovery_context"] = recovery
         if state_changed:
             self.criteria.invalidate_after_mutation()
+            self._read_coverage.clear()
             self.verifications.clear()
         return fields
+
+    def _read_path(self, args: dict, output: dict) -> str | None:
+        requested, touched = args.get("path"), output.get("touched_path")
+        if (not isinstance(requested, str) or not requested or not isinstance(touched, str) or not touched
+                or _normalized_target(requested) != _normalized_target(touched)):
+            return None
+        try:
+            path = Path(touched)
+            if not path.is_absolute() and self.project_root is not None:
+                path = self.project_root / path
+            return _normalized_target(str(path.resolve()))
+        except (OSError, ValueError):
+            return None
+
+    def _invalidate_read_path(self, canonical: str) -> None:
+        for item in self.criteria.items:
+            if item.get("intent") != "file_read" or item.get("lifecycle") == "historical":
+                continue
+            target = item.get("bound_target") or item.get("target")
+            if not isinstance(target, str) or not target:
+                continue
+            path = Path(target)
+            if not path.is_absolute() and self.project_root is not None:
+                path = self.project_root / path
+            if _normalized_target(str(path.resolve())) == canonical:
+                item.update(status="unconfirmed", verifier=None, evidence=None, auto_verified=False)
+
+    def _record_read_page(self, args: dict, output: dict, page: dict) -> bool:
+        canonical = self._read_path(args, output)
+        if canonical is None:
+            return False
+        previous = self._read_coverage.get(canonical)
+        if previous is None or (previous["sha256"], previous["total_chars"]) != (page["sha256"], page["total_chars"]):
+            # Restored current receipts cannot stand in for unknown page spans.
+            self._invalidate_read_path(canonical)
+            previous = {"sha256": page["sha256"], "total_chars": page["total_chars"], "spans": []}
+            self._read_coverage[canonical] = previous
+        merged: list[list[int]] = []
+        for start, end in sorted([*previous["spans"], [page["start"], page["end"]]]):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        previous["spans"] = merged
+        return merged == [[0, page["total_chars"]]]
 
     def complete_result(self, *, name: str, args: dict, output: dict, status: str,
                         text: str, ok: bool, state_changed: bool, verification: str) -> None:
@@ -139,7 +190,27 @@ class RunObservations:
         executed_ssh_check = (
             status == "error" and executed_ssh_verification(name, args, output) is not None
         )
+        if (name == "read_file" and status == "error" and not ok
+                and output.get("ok") is False and output.get("error") == "stale_read_cursor"):
+            sha256 = output.get("sha256")
+            if (isinstance(sha256, str) and len(sha256) == 64
+                    and all(char in "0123456789abcdef" for char in sha256)):
+                canonical = self._read_path(args, output)
+                previous = self._read_coverage.get(canonical)
+                if canonical is not None and (previous is None or previous["sha256"] != sha256):
+                    self._read_coverage.pop(canonical, None)
+                    self._invalidate_read_path(canonical)
         if status == "ok" or executed_ssh_check:
-            metadata = ({**output, "_runtime_read_root": str(self.project_root)}
-                        if name == "read_file" and self.project_root is not None else output)
+            metadata = output
+            if name == "read_file":
+                metadata = {key: value for key, value in output.items()
+                            if key not in {"_runtime_read_root", "_runtime_read_complete"}}
+                if self.project_root is not None:
+                    metadata["_runtime_read_root"] = str(self.project_root)
+                if "read_page" in output:
+                    page = validated_read_page(output["read_page"])
+                    metadata["_runtime_read_complete"] = bool(
+                        ok and output.get("ok") is True and page is not None
+                        and self._record_read_page(args, output, page)
+                    )
             _record_criterion_verdict(self.criteria, name, args, metadata, text, ok)

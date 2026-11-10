@@ -4,6 +4,7 @@
 // single shared <Audio>; calling speak() again interrupts the previous clip.
 
 import { synthesizeSpeech } from "../api/voice";
+import type { ApiTransport } from "../api/client";
 
 const VOICE_KEY = "elira.voice";
 const AUTO_KEY = "elira.autospeak";
@@ -73,7 +74,7 @@ export function speechChunks(text: string): string[] {
 
 /** Synthesize `text` with the selected voice and play it. Best-effort: any
  *  failure (TTS down, autoplay blocked) returns false. True means all clips ended. */
-export async function speak(text: string): Promise<boolean> {
+export async function speak(text: string, apiTransport?: ApiTransport): Promise<boolean> {
   stop();
   const playbackId = _playbackId;
   const chunks = speechChunks(text);
@@ -81,7 +82,7 @@ export async function speak(text: string): Promise<boolean> {
   const voice = getSelectedVoice() || undefined;
   try {
     for (const chunk of chunks) {
-      const blob = await synthesizeSpeech(chunk, voice);
+      const blob = await synthesizeSpeech(chunk, voice, apiTransport);
       if (playbackId !== _playbackId) return false;
       const url = URL.createObjectURL(blob);
       const clip = new Audio(url);

@@ -54,6 +54,7 @@ from app.application.code_agent.turn_context import (
     build_initial_turn, TurnContext, SkillRestoreError, _load_planning_state, _bounded_planning_recon,
 )
 from app.application.code_agent.run_observations import RunObservations
+from app.application.code_agent.read_file_pages import validated_read_page
 from app.application.code_agent.tool_execution import (
     _exec_with_heartbeat, run_tool, run_ask_user, run_workflow_request,
     run_runtime_workflow, RUNTIME_WORKFLOW_STATUSES,
@@ -594,7 +595,7 @@ def _stream_code_agent_core(
                                           RUNTIME_BLOCK_KEY: "plan"})
 
         step = 0
-        answer_only = False  # set by the Web repeat limit: answer with what is known
+        answer_only = False  # repeat recovery: answer with what is known
         answer_only_misses = 0
         try:
             turn_context.initialize_skills(resume=resume)
@@ -1181,10 +1182,17 @@ def _stream_code_agent_core(
                            "state_changed": False, "execution_status": "rejected", **observed_fields}
                     continue
                 _read_requested_path = ""
+                _read_failure_key = ""
                 _read_recovered_from = ""
                 if name == "read_file":
                     _read_resource_resolved = False
                     _read_requested_path = str(parsed_args.get("path") or "").strip()
+                    # A rejected/stale continuation does not make a fresh read
+                    # of the same existing file invalid. Keep bounded retries for
+                    # the exact path+cursor; legacy missing-path retries stay 2.
+                    _read_failure_key = json.dumps(
+                        [_read_requested_path, parsed_args.get("cursor")], ensure_ascii=False,
+                    )
                     _read_target = Path(_read_requested_path)
                     if not _read_target.is_absolute():
                         _read_target = root / _read_target
@@ -1220,9 +1228,11 @@ def _stream_code_agent_core(
                     if (
                         not _recovered_path
                         and not _read_resource_resolved
-                        and _read_file_failures.get(_read_requested_path, 0) >= 2
+                        and _read_file_failures.get(_read_failure_key, 0) >= 2
                     ):
                         runtime_context["refuse_reason"] = (
+                            "Укажи исправленный cursor или начни read_file без cursor."
+                            if parsed_args.get("cursor") is not None else
                             "Сначала используй glob, ResourceRef или другой подтверждённый путь."
                         )
                 def observe_workflow_result(event: dict[str, Any], *, output: dict | None = None,
@@ -1386,6 +1396,9 @@ def _stream_code_agent_core(
                         pending_redirected_jobs.discard(_job_pid)
                 text_result = str(tool_meta.get("text", ""))
                 _tool_ok = bool(tool_meta.get("ok", _exec_result.status == "ok"))
+                _read_page = (validated_read_page(tool_meta.get("read_page"))
+                              if name == "read_file" and _tool_ok else None)
+                _page_text = text_result if _read_page is not None else ""
                 script_hint = turn_context.script_skill_hint(name=name, args=parsed_args, ok=_tool_ok)
                 if script_hint:
                     text_result += "\n\n" + script_hint
@@ -1400,10 +1413,10 @@ def _stream_code_agent_core(
                     )
                 if name == "read_file" and _read_requested_path:
                     if _tool_ok:
-                        _read_file_failures.pop(_read_requested_path, None)
+                        _read_file_failures.pop(_read_failure_key, None)
                     elif tool_meta.get("error") != "read_retry_exhausted":
-                        _read_file_failures[_read_requested_path] = (
-                            _read_file_failures.get(_read_requested_path, 0) + 1
+                        _read_file_failures[_read_failure_key] = (
+                            _read_file_failures.get(_read_failure_key, 0) + 1
                         )
                 if _read_recovered_from:
                     _recovery_note = (
@@ -1429,6 +1442,10 @@ def _stream_code_agent_core(
                         _exec_result.status == "ok"
                         and bool(tool_meta.get("ok", True))
                     ),
+                )
+                _unchanged_read = turn_context.working_set.unchanged_read(
+                    name=name, args=parsed_args, ok=_tool_ok, text=text_result,
+                    messages=turn_context.messages, page=_read_page,
                 )
                 event: dict[str, Any] = {
                     "type": "tool_call",
@@ -1487,6 +1504,7 @@ def _stream_code_agent_core(
                     "resolved_from_resource", "resource_id", "resource_name",
                     "sources", "engine_warnings", "query_sources", "web_research", "resource", "chars", "preview_chars", "truncated_preview",
                     "selected_target", "execution_target",
+                    "read_page",
                 ):
                     if opt in tool_meta:
                         # Keep diff payloads truncated too to keep events small.
@@ -1502,6 +1520,19 @@ def _stream_code_agent_core(
                 )
                 event.update(observed_fields)
                 recovery_context = observed_fields.get("recovery_context", "")
+                if _read_page is not None:
+                    event["read_repeat"] = bool(_unchanged_read)
+                    read_recovery = command_progress.observe_file_read(
+                        path=turn_context.working_set.read_identity(parsed_args),
+                        sha256=_read_page["sha256"], repeated=bool(_unchanged_read),
+                    )
+                    if read_recovery is not None:
+                        recovery_context = "\n\n".join(filter(None, (recovery_context, read_recovery["text"])))
+                        yield {"type": "command_recovery", "step": step, **read_recovery,
+                               "command_progress": command_progress.snapshot()}
+                        if read_recovery["status"] == "answer_only":
+                            answer_only = True
+                    event["command_progress"] = command_progress.snapshot()
                 if recovery_context:
                     event["result"] += "\n\n" + recovery_context
                 if _skill_snapshot_changed:
@@ -1527,7 +1558,15 @@ def _stream_code_agent_core(
                 # could blow out `num_ctx` and start eating the system
                 # prompt off the front of the context.
                 result_limit = TOOL_RESULT_LLM_LIMIT
-                _tool_content = _truncate_for_llm(text_result, limit=result_limit)
+                # A page is already bounded, contiguous and versioned. Preserve
+                # it in full; truncating its middle would invalidate its cursor.
+                _tool_content = (_page_text if _read_page is not None
+                                 else _truncate_for_llm(text_result, limit=result_limit))
+                if _read_page is not None and _read_recovered_from:
+                    # Preserve both the resolved path note and the whole page.
+                    _tool_content = _truncate_for_llm(
+                        _recovery_note, limit=result_limit - len(_page_text),
+                    ) + _page_text
                 if recovery_context:
                     _tool_content += "\n\n" + recovery_context
                 # Grounding fact from this call — computed HERE (before the tool
@@ -1536,14 +1575,12 @@ def _stream_code_agent_core(
                 _fact = _fact_from_tool(
                     name, _hint, text_result, ok=_tool_ok, verifier=bool(tool_meta.get("verifier")),
                 )
+                if _unchanged_read:
+                    _fact = None
                 observations.complete_result(
                     name=name, args=parsed_args, output=tool_meta, status=_exec_result.status,
                     text=text_result, ok=_tool_ok, state_changed=_state_changed,
                     verification=task_state_verification,
-                )
-                _unchanged_read = turn_context.working_set.unchanged_read(
-                    name=name, args=parsed_args, ok=_tool_ok, text=text_result,
-                    messages=turn_context.messages,
                 )
                 if _unchanged_read and recovery_context:
                     _unchanged_read += "\n\n" + recovery_context
@@ -1551,8 +1588,8 @@ def _stream_code_agent_core(
                 turn_context.messages.append(_tool_message)
                 if not _unchanged_read:
                     turn_context.working_set.record(
-                        name=name, args=parsed_args, ok=_tool_ok, text=text_result, step=step,
-                        message=_tool_message,
+                        name=name, args=parsed_args, ok=_tool_ok, text=_page_text or text_result, step=step,
+                        message=_tool_message, page=_read_page,
                     )
                 if _fact:
                     established_facts.append(_fact)
@@ -1614,6 +1651,10 @@ def stream_code_agent(
 
     rid = run_id or uuid.uuid4().hex
     initial_tools = tuple(base_tools) if base_tools is not None else _CODE_AGENT_BASE_TOOLS
+    from app.application.it_ops.helpnet_agent import device_for_root
+    support_device = device_for_root(project_root)
+    if support_device:
+        auto_remember = False
     journal = RunJournal.load(rid) if resume else RunJournal(rid, parent_run_id=parent_run_id)
     if _visible_request is None and not resume:
         _visible_request = {"history": list(conversation_history or []), "current": {
@@ -1632,6 +1673,8 @@ def stream_code_agent(
             trusted_user_text=isinstance(memory_query, str),
         )
     )
+    if support_device:
+        persistence_policy = task_persistence_policy(auto_remember=False)
     selected_reasoning_effort = _normalize_reasoning_effort(
         reasoning_effort,
         thinking=thinking,
@@ -1742,7 +1785,7 @@ def stream_code_agent(
                 workflow_input = event.get("workflow_input")
                 if isinstance(workflow_input, dict):
                     direct_input = workflow_input.get("answer")
-            if isinstance(direct_input, str):
+            if isinstance(direct_input, str) and not support_device:
                 next_policy = task_persistence_policy(direct_input, saved=persistence_policy,
                                                       auto_remember=auto_remember)
                 if next_policy != persistence_policy:

@@ -1,9 +1,13 @@
-import { buildApiUrl, request, withAuth } from "./client";
+import { buildApiUrl, request, withAuth, type ApiTransport } from "./client";
 
 
 export type PermissionMode = "ask" | "accept_edits" | "bypass";
 export type WorkflowRequestKind = "input" | "secret" | "elevation" | "approval";
 export type WorkflowRequestAction = "accept" | "decline" | "cancel";
+export type WorkflowRequestScope = {
+  helpnetDevice?: string;
+  codeAgentRunId?: string;
+};
 export type WorkflowRequestStatus =
   | "pending"
   | "resolving"
@@ -58,6 +62,7 @@ export type WorkflowControlEvent = {
 };
 
 export type WorkflowEventStreamOptions = {
+  transport?: ApiTransport;
   afterId?: number;
   signal?: AbortSignal;
   onEvent?: (event: WorkflowControlEvent) => void;
@@ -127,25 +132,26 @@ export async function runNativeElevation(
   });
 }
 
-export async function getPortableVaultStatus(): Promise<PortableVaultStatus> {
-  return request<PortableVaultStatus>("/api/agent-os/vault/status");
+export async function getPortableVaultStatus(transport?: ApiTransport): Promise<PortableVaultStatus> {
+  return request<PortableVaultStatus>("/api/agent-os/vault/status", undefined, transport);
 }
 
-export async function createPortableVault(passphrase: string): Promise<PortableVaultStatus> {
+export async function createPortableVault(passphrase: string, transport?: ApiTransport): Promise<PortableVaultStatus> {
   return request<PortableVaultStatus>("/api/agent-os/vault/create", {
     method: "POST",
     body: { passphrase },
-  });
+  }, transport);
 }
 
 export async function unlockPortableVault(
   credential: string,
   method: "passphrase" | "recovery" = "passphrase",
+  transport?: ApiTransport,
 ): Promise<PortableVaultStatus> {
   return request<PortableVaultStatus>("/api/agent-os/vault/unlock", {
     method: "POST",
     body: { method, credential },
-  });
+  }, transport);
 }
 
 export async function lockPortableVault(): Promise<PortableVaultStatus> {
@@ -157,7 +163,7 @@ export async function createPortableSecret(args: {
   value: string;
   assetId?: string;
   lifecycle?: "temporary" | "persistent";
-}): Promise<{ ok: true; secret_ref: string }> {
+}, transport?: ApiTransport): Promise<{ ok: true; secret_ref: string }> {
   return request<{ ok: true; secret_ref: string }>("/api/agent-os/vault/secrets", {
     method: "POST",
     body: {
@@ -166,12 +172,16 @@ export async function createPortableSecret(args: {
       asset_id: args.assetId ?? null,
       lifecycle: args.lifecycle ?? "persistent",
     },
-  });
+  }, transport);
 }
 
-export async function listPendingWorkflowRequests(): Promise<WorkflowRequest[]> {
+export async function listPendingWorkflowRequests(scope: WorkflowRequestScope = {}, transport?: ApiTransport): Promise<WorkflowRequest[]> {
+  const params = new URLSearchParams({ status: "actionable" });
+  if (scope.helpnetDevice) params.set("helpnet_device", scope.helpnetDevice);
+  if (scope.codeAgentRunId) params.set("code_agent_run_id", scope.codeAgentRunId);
   const response = await request<WorkflowRequestListResponse>(
-    "/api/agent-os/workflow-requests?status=actionable",
+    `/api/agent-os/workflow-requests?${params.toString()}`,
+    undefined, transport,
   );
   return Array.isArray(response.requests) ? response.requests : [];
 }
@@ -180,13 +190,20 @@ export async function resolveWorkflowRequest(
   requestId: string,
   action: WorkflowRequestAction,
   values: Record<string, unknown> = {},
+  scope: WorkflowRequestScope = {},
+  transport?: ApiTransport,
 ): Promise<WorkflowRequestResolveResponse> {
   return request<WorkflowRequestResolveResponse>(
     `/api/agent-os/workflow-requests/${encodeURIComponent(requestId)}/resolve`,
     {
       method: "POST",
-      body: { action, values },
+      body: {
+        action, values,
+        ...(scope.helpnetDevice ? { helpnet_device: scope.helpnetDevice } : {}),
+        ...(scope.codeAgentRunId ? { code_agent_run_id: scope.codeAgentRunId } : {}),
+      },
     },
+    transport,
   );
 }
 
@@ -260,9 +277,9 @@ export async function streamWorkflowEvents(
   const suffix = params.size > 0 ? `?${params.toString()}` : "";
   let response: Response;
   try {
-    response = await fetch(buildApiUrl(`/api/agent-os/events/stream${suffix}`), {
+    response = await fetch(buildApiUrl(`/api/agent-os/events/stream${suffix}`, options.transport), {
       method: "GET",
-      headers: withAuth({ Accept: "text/event-stream" }),
+      headers: withAuth({ Accept: "text/event-stream" }, options.transport),
       signal: options.signal,
     });
   } catch (error) {

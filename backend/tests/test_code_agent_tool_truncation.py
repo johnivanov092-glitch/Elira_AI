@@ -25,6 +25,8 @@ from app.application.code_agent.agent_loop import (  # noqa: E402
     _truncate_for_llm,
     stream_code_agent,
 )
+from app.application.code_agent.read_file_pages import READ_PAGE_TEXT_LIMIT  # noqa: E402
+from app.application.code_agent.tools._files import tool_read_file  # noqa: E402
 
 
 class TruncateForLlmTest(unittest.TestCase):
@@ -84,9 +86,10 @@ class TruncateForLlmTest(unittest.TestCase):
 
 
 class StreamFeedsTruncatedToolOutputToLlmTest(unittest.TestCase):
-    """End-to-end: a huge tool output must be truncated in the messages
-    list that goes back to the LLM, but the visible event for the
-    frontend follows its own (smaller) truncation."""
+    """Generic output is truncated; bounded read pages reach the LLM intact.
+
+    The visible frontend event follows its own smaller truncation.
+    """
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -98,10 +101,10 @@ class StreamFeedsTruncatedToolOutputToLlmTest(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_huge_tool_output_is_truncated_in_second_llm_call(self) -> None:
+    def test_huge_read_file_page_reaches_second_llm_call_intact(self) -> None:
         """First step: agent calls read_file on a huge file. Second step:
-        we capture the messages list and confirm the tool message is
-        truncated to the LLM budget, not the full 80K."""
+        the LLM receives the entire bounded page with an exact continuation,
+        without claiming the unread tail."""
         seen_messages: list[list[dict[str, Any]]] = []
 
         responses = iter([
@@ -127,6 +130,8 @@ class StreamFeedsTruncatedToolOutputToLlmTest(unittest.TestCase):
             seen_messages.append([dict(m) for m in msgs])
             return next(responses)
 
+        expected = tool_read_file(self.root, path="huge.txt")
+        self.assertTrue(expected["ok"])
         events = list(stream_code_agent(
             user_message="read huge.txt",
             project_root=self.root,
@@ -141,12 +146,25 @@ class StreamFeedsTruncatedToolOutputToLlmTest(unittest.TestCase):
         tool_msgs = [m for m in second_call_messages if m.get("role") == "tool"]
         self.assertEqual(len(tool_msgs), 1, "exactly one tool result expected")
         tool_content = tool_msgs[0]["content"]
-        # The original file is 80K chars; the truncated version must be
-        # much smaller than that.
-        self.assertLess(len(tool_content), TOOL_RESULT_LLM_LIMIT + 500)
-        # And it must contain the explicit truncation marker so the
-        # agent knows it didn't see everything.
-        self.assertIn("truncated", tool_content.lower())
+        read_events = [e for e in events if e.get("type") == "tool_call"
+                       and e.get("tool") == "read_file"]
+        self.assertEqual(len(read_events), 1)
+        self.assertEqual(read_events[0]["read_page"], expected["read_page"])
+        page = read_events[0]["read_page"]
+        self.assertEqual(tool_content, expected["text"])
+        self.assertLessEqual(len(tool_content), READ_PAGE_TEXT_LIMIT)
+        self.assertLessEqual(len(tool_content), TOOL_RESULT_LLM_LIMIT)
+        self.assertEqual(page["start"], 0)
+        self.assertGreater(page["end"], page["start"])
+        self.assertLess(page["end"], page["total_chars"])
+        self.assertTrue(page["has_more"])
+        continuation = f'next_read: same path, cursor="v1:{page["sha256"]}:{page["end"]}"'
+        self.assertEqual(page["next_cursor"], f'v1:{page["sha256"]}:{page["end"]}')
+        self.assertIn(continuation, tool_content.split("\n", 1)[0])
+        self.assertTrue(tool_content.endswith(f"[read_file {continuation}]"))
+        self.assertNotIn("truncated", tool_content.lower())
+        self.assertNotIn("LINE_END", tool_content)
+        self.assertNotIn("EOF;", tool_content)
         # Run finished cleanly
         done = events[-1]
         self.assertTrue(done["ok"])

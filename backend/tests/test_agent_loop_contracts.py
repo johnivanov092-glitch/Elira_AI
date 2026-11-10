@@ -42,18 +42,19 @@ def call(name, **arguments):
     return {"function": {"name": name, "arguments": arguments}}
 
 
-# John 2026-10-12: only the Web tools have a repeat limit. Everything below runs
-# without a call counter — the fake model ends each scenario with a text answer.
+# Fresh reads do not consume a repeat budget. Proven stale pages recover
+# after five duplicates; Web tools keep their separate repeat policy.
 
-def test_repeated_reads_run_without_a_limit(tmp_path):
+def test_repeated_stale_reads_recover_after_five_duplicates(tmp_path):
     (tmp_path / "state.txt").write_text("checked", encoding="utf-8")
-    run_id = "contracts-repeat-free"
+    run_id = "contracts-repeat-stale"
     model_messages = []
 
     def chat(**kwargs):
-        model_messages.append(deepcopy(kwargs["messages"]))
-        if len(model_messages) == 8:
+        if not kwargs.get("tools"):
             return response("Файл прочитан: checked.")
+        model_messages.append(deepcopy(kwargs["messages"]))
+        assert len(model_messages) <= 6, "stale reads must recover instead of looping"
         return response(calls=[call("read_file", path="state.txt")])
 
     events = list(agent_loop.stream_code_agent(
@@ -61,10 +62,16 @@ def test_repeated_reads_run_without_a_limit(tmp_path):
         chat_fn=chat, base_tools=["read_file"], auto_remember=False, permission_mode="bypass",
     ))
     receipts = [event for event in events if event["type"] == "tool_call"]
-    assert len(receipts) == 7 and all(receipt["ok"] for receipt in receipts)
-    assert not any("3 раза" in str(receipt["result"]) for receipt in receipts)
+    assert len(receipts) == 6 and all(receipt["ok"] for receipt in receipts)
+    assert [receipt["read_repeat"] for receipt in receipts] == [False] + [True] * 5
+    recovery = [event for event in events if event["type"] == "command_recovery"]
+    assert [(event["status"], event["call_count"]) for event in recovery] == [
+        ("warning", 3), ("answer_only", 5),
+    ]
     assert events[-1]["stop_reason"] == "answer"
-    assert RunJournal.load(run_id).state["command_progress"]["calls"] == {}
+    assert not any(event["type"] == "cancelled" for event in events)
+    assert len(model_messages) == 6
+    assert list(RunJournal.load(run_id).state["command_progress"]["calls"].values()) == [5]
 
 
 @pytest.mark.parametrize("interleave", [False, True], ids=["consecutive", "interleaved"])

@@ -1353,6 +1353,8 @@ def _verifier_verdict(tool_name: str, args: dict, *, evidence: str = "", meta: d
         return {**ssh_identity, "intents": {"file_exists"},
                 "files": _file_tokens(str(a.get("path", ""))), "present_when_ok": True}
     if tool_name == "read_file":
+        from app.application.code_agent.read_file_pages import validated_read_page
+
         target = m.get("touched_path")
         if (m.get("ok") is not True or not isinstance(target, str) or not target
                 or _normalized_target(target) != _normalized_target(str(a.get("path") or ""))
@@ -1366,8 +1368,14 @@ def _verifier_verdict(tool_name: str, args: dict, *, evidence: str = "", meta: d
         if root:
             path = Path(target)
             target = str((path if path.is_absolute() else Path(root) / path).resolve())
+        if "read_page" in m:
+            if validated_read_page(m["read_page"]) is None:
+                return None
+            complete = m.get("_runtime_read_complete") is True
+        else:
+            complete = offset <= 0 and "[... truncated at line " not in m["text"]
         return {"intents": {"file_read"}, "target": _normalized_target(target), "read_root": root,
-                "complete": offset <= 0 and "[... truncated at line " not in m["text"],
+                "complete": complete,
                 "files": set()}
     if tool_name == "run_bash":
         cmd = str(a.get("command", ""))

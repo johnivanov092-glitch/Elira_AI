@@ -1,0 +1,47 @@
+.helpnet-inventory { display:grid; gap:12px; min-width:0; margin-top:16px; color:var(--color-t2); font-size:12px; overflow-wrap:anywhere; }
+.helpnet-inventory * { min-width:0; }
+.helpnet-inventory h3,.helpnet-inventory h4,.helpnet-inventory p { margin:0; }
+.helpnet-inventory h3 { color:var(--color-tx); font-size:15px; font-weight:600; }
+.helpnet-inventory-heading { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:10px; }
+.helpnet-inventory-heading>div { display:grid; gap:5px; }
+.helpnet-inventory-note { color:var(--color-mut); font-size:11px; line-height:1.6; }
+.helpnet-inventory-warning { padding:10px; border:1px solid var(--color-line); border-radius:7px; color:var(--color-danger); line-height:1.6; }
+.helpnet-inventory-overview { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr)); gap:8px; margin:0; }
+.helpnet-inventory-overview>div { display:grid; gap:4px; padding:10px; border:1px solid var(--color-line); border-radius:7px; background:var(--color-surface); }
+.helpnet-inventory-overview dt,.helpnet-inventory-facts dt { color:var(--color-mut); font-size:11px; }
+.helpnet-inventory-overview dd,.helpnet-inventory-facts dd { margin:0; line-height:1.55; }
+.helpnet-inventory-overview small { display:block; margin-top:4px; }
+.helpnet-inventory-section { border:1px solid var(--color-line); border-radius:8px; background:var(--color-card); }
+.helpnet-inventory-section>summary { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:11px; list-style:none; cursor:pointer; }
+.helpnet-inventory-section>summary::-webkit-details-marker { display:none; }
+.helpnet-inventory-section>summary::before { content:'›'; color:var(--color-mut); font-size:18px; line-height:1; }
+.helpnet-inventory-section[open]>summary::before { transform:rotate(90deg); }
+.helpnet-inventory-section>summary strong { color:var(--color-tx); font-weight:550; }
+.helpnet-inventory-section>summary span { margin-left:auto; color:var(--color-mut); font-size:11px; }
+.helpnet-inventory-section>summary:focus-visible,.helpnet-inventory button:focus-visible,.helpnet-inventory input:focus-visible,.helpnet-inventory-table-region:focus-visible { outline:2px solid var(--color-ac); outline-offset:2px; }
+.helpnet-inventory-section-body { display:grid; gap:10px; padding:0 11px 11px; }
+.helpnet-inventory-section-body>header { display:grid; gap:4px; padding-top:9px; border-top:1px solid var(--color-line); }
+.helpnet-inventory-rows { display:grid; gap:9px; }
+.helpnet-inventory-row { padding:10px; border:1px solid var(--color-line); border-radius:6px; background:var(--color-surface); }
+.helpnet-inventory-row h4 { margin-bottom:9px; color:var(--color-tx); font-size:12px; font-weight:550; }
+.helpnet-inventory-facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); gap:8px 12px; margin:0; }
+.helpnet-inventory-facts>div { display:grid; align-content:start; gap:3px; }
+.helpnet-inventory-filter { display:grid; gap:5px; color:var(--color-mut); font-size:11px; }
+.helpnet-inventory input[type=search] { width:100%; max-width:100%; padding:8px; border:1px solid var(--color-line); border-radius:6px; background:var(--color-surface); color:var(--color-tx); font-size:12px; }
+.helpnet-inventory-table-region { max-width:100%; max-height:440px; overflow:auto; border:1px solid var(--color-line); border-radius:6px; }
+.helpnet-inventory table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:left; font-size:11px; }
+.helpnet-inventory caption { padding:8px; text-align:left; color:var(--color-mut); }
+.helpnet-inventory thead { position:sticky; top:0; z-index:1; background:var(--color-surface); }
+.helpnet-inventory th,.helpnet-inventory td { padding:8px; border-top:1px solid var(--color-line); vertical-align:top; overflow-wrap:anywhere; font-weight:400; }
+.helpnet-inventory thead th { color:var(--color-mut); }
+.helpnet-inventory td small { display:block; margin-top:4px; color:var(--color-mut); }
+.helpnet-inventory-pages { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.helpnet-inventory-pages button { padding:6px 9px; border:1px solid var(--color-line); border-radius:6px; background:var(--color-surface); color:var(--color-ac); font-size:11px; }
+.helpnet-inventory-pages button:disabled { color:var(--color-mut); opacity:.55; cursor:default; }
+.helpnet-device-preview .helpnet-fleet { container-type:inline-size; }
+.helpnet-device-brief { display:grid; gap:5px; padding:9px 0; border-block:1px solid var(--color-line); color:var(--color-t2); font-size:11px; overflow-wrap:anywhere; }
+.helpnet-device-brief>p { display:flex; flex-wrap:wrap; justify-content:space-between; gap:3px 10px; margin:0; }
+.helpnet-device-brief>p>span { color:var(--color-mut); }
+.helpnet-device-brief strong { font-weight:400; }
+.helpnet-device-brief .helpnet-fleet-issues { margin:5px 0; }
+@container (max-width:420px) { .helpnet-fleet-device dl { grid-template-columns:1fr; } .helpnet-fleet-heading { flex-wrap:wrap; } .helpnet-fleet-heading>.helpnet-refresh-status { align-items:flex-start; } .helpnet-fleet-device>header { flex-wrap:wrap; } .helpnet-fleet-badge { margin-left:0; } }

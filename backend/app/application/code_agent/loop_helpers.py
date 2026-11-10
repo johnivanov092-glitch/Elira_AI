@@ -49,8 +49,8 @@ def _truncate_for_llm(text: str, limit: int = TOOL_RESULT_LLM_LIMIT) -> str:
     the start (typical context of what happened) *and* the end (final
     lines / exit code / last error) — drop the middle. This matters for
     `run_bash` long outputs where the exit code + stack trace at the
-    bottom is the most useful part, and for `read_file` of large files
-    where the start has imports / docstring and the end has main code.
+    bottom is the most useful part. Versioned read_file pages are bounded
+    before this projection and delivered intact by the loop.
     """
     return truncate_middle(text, limit)
 
@@ -816,6 +816,9 @@ def persistence_policy_from_state(state: dict[str, Any]) -> dict[str, Any]:
         return task_persistence_policy(auto_remember=False)
     request = state.get("request")
     request = request if isinstance(request, dict) else {}
+    from app.application.it_ops.helpnet_agent import device_for_root
+    if device_for_root(request.get("project_root") or "."):
+        return task_persistence_policy(auto_remember=False)
     saved = state.get("persistence_policy", request.get("persistence_policy"))
     if saved is None and (
         type(request.get("auto_remember")) is not bool

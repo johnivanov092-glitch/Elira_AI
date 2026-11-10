@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.application.code_agent import agent_loop, delivery_session
 from app.application.code_agent.run_journal import RunJournal, sanitize_event
 from app.application.code_agent.taskspec import derive_task_spec
+from app.application.code_agent.tools import _dispatch
 
 
 QUERY = "Исправь код проекта.\nКритерии готовности:\n- Создан файл result.txt\n- Проверен результат"
@@ -24,7 +25,17 @@ def test_output_redaction_preserves_workflow_control_data():
 
 def test_recent_tool_output_can_roll_over_and_finish(tmp_path, monkeypatch):
     monkeypatch.setenv("ELIRA_AGENT_RUNS_DIR", str(tmp_path / "runs"))
-    (tmp_path / "source.txt").write_text("abcdefghij " * 3000, encoding="utf-8")
+    legacy_text = "abcdefghij " * 3000
+    (tmp_path / "source.txt").write_text(legacy_text, encoding="utf-8")
+    dispatched = []
+
+    def oversized_legacy_read(project_root, *, path, **_kwargs):
+        assert project_root.resolve() == tmp_path.resolve()
+        assert path == "source.txt"
+        dispatched.append(path)
+        return {"ok": True, "text": legacy_text, "touched_path": path}
+
+    monkeypatch.setattr(_dispatch, "tool_read_file", oversized_legacy_read)
     calls = []
     def chat(**kwargs):
         if not kwargs.get("tools"):
@@ -34,14 +45,23 @@ def test_recent_tool_output_can_roll_over_and_finish(tmp_path, monkeypatch):
             return {"message": {"content": "", "tool_calls": [{"id": "read", "function": {
                 "name": "read_file", "arguments": {"path": "source.txt"}}}]}}
         return {"message": {"content": "Source is read.", "tool_calls": []}}
+    # Leave room for the current read schema/ledger on a fresh slice while
+    # the oversized nonpaged result must still force a genuine rollover.
     events = list(delivery_session.stream_delivery_session(
         user_message="Read source.txt.\nSuccess criteria:\n- Source is read", project_root=tmp_path,
-        run_id="recoverable", chat_fn=chat, num_ctx=8192, base_tools=["read_file"], auto_remember=False,
+        run_id="recoverable", chat_fn=chat, num_ctx=9216, base_tools=["read_file"], auto_remember=False,
     ))
     assert any(e["type"] == "delivery_continuing" for e in events)
-    assert events[-1]["stop_reason"] == "answer"
+    continuing = next(event for event in events if event["type"] == "delivery_continuing")
+    assert continuing["stop_reason"] == "context_limit"
+    assert events[-1]["stop_reason"] == "answer", events[-1]
     assert len(calls) == 2
     assert len([event for event in events if event["type"] == "final_response"]) == 1
+    assert dispatched == ["source.txt"]
+    receipts = [event for event in events
+                if event["type"] == "tool_call" and event["tool"] == "read_file"]
+    assert len(receipts) == 1 and receipts[0]["ok"]
+    assert "read_page" not in receipts[0]
 
 
 def test_unshrinkable_context_finishes_without_delivery_rollover(tmp_path, monkeypatch):

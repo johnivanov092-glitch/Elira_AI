@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { ApiTransport } from "../api/client";
 import {
   streamWorkflowEvents,
   type WorkflowControlEvent,
@@ -108,6 +109,7 @@ export async function connectWorkflowRequestEvents({
 export function useWorkflowRequestEvents(
   connected: boolean,
   refresh: () => Promise<void>,
+  transport?: ApiTransport,
 ): { streamError: string; retryStream: () => void } {
   const [streamError, setStreamError] = useState("");
   const [retryGeneration, setRetryGeneration] = useState(0);
@@ -121,6 +123,7 @@ export function useWorkflowRequestEvents(
       setStreamError("");
       return;
     }
+    setStreamError("");
     let stopped = false;
     const controller = new AbortController();
     let fallbackTimer: number | undefined;
@@ -129,6 +132,7 @@ export function useWorkflowRequestEvents(
       const result = await connectWorkflowRequestEvents({
         signal: controller.signal,
         refresh,
+        stream: (options) => streamWorkflowEvents({ ...options, transport }),
       });
       if (!stopped && result === "degraded") {
         setStreamError(
@@ -145,7 +149,7 @@ export function useWorkflowRequestEvents(
       controller.abort();
       if (fallbackTimer !== undefined) window.clearInterval(fallbackTimer);
     };
-  }, [connected, refresh, retryGeneration]);
+  }, [connected, refresh, retryGeneration, transport]);
 
   return { streamError, retryStream };
 }

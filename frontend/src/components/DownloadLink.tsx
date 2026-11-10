@@ -1,11 +1,12 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ComponentPropsWithoutRef, MouseEvent, ReactElement } from "react";
-import { buildApiUrl } from "../api/client";
+import { buildApiUrl, type ApiTransport } from "../api/client";
 
 type DownloadLinkProps = Omit<ComponentPropsWithoutRef<"a">, "download" | "href"> & {
   name: string;
   url: string;
+  transport?: ApiTransport;
 };
 
 async function openDownload(
@@ -26,9 +27,10 @@ export function DownloadLink({
   name,
   onClick,
   url,
+  transport,
   ...props
 }: DownloadLinkProps): ReactElement {
-  const href = buildApiUrl(url);
+  const href = buildApiUrl(url, transport);
   return (
     <a
       {...props}

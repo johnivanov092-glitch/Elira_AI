@@ -30,14 +30,18 @@ export type ComposerAttachControls = {
  *  Shell) — Composer hands the Shell a trigger for its hidden file input. */
 export function Composer({
   value, onChange, sessionId, onPlus, onPlugins, onSend, running, runControlState, cancelError, onStop, contextUsage, onAttachReady,
+  scope = "project", allowSteering = true,
 }: {
   value: string;
   onChange: (v: string) => void;
   /** Session id that owns files uploaded from this composer (bound to the run so
    *  the backend authorizes resource_process only for this session's resources). */
   sessionId: string;
-  onPlus: () => void;
-  onPlugins: () => void;
+  onPlus?: () => void;
+  onPlugins?: () => void;
+  /** The private support view has separate policy preferences and no project IO. */
+  scope?: "project" | "helpnet";
+  allowSteering?: boolean;
   onSend: (text: string, mode: CodeAgentMode, resources?: ResourceAttachment[], permissionMode?: PermissionMode, reasoningEffort?: ReasoningEffort) => Promise<boolean>;
   running: boolean;
   runControlState?: RunControlState;
@@ -48,6 +52,9 @@ export function Composer({
    *  the Shell can trigger "Прикрепить файл". Called once on mount. */
   onAttachReady?: (controls: ComposerAttachControls) => void;
 }) {
+  const privateHelpnet = scope === "helpnet";
+  const permissionKey = privateHelpnet ? "helpnet.permissionMode" : PERMISSION_MODE_KEY;
+  const thinkingKey = privateHelpnet ? "helpnet.thinking" : THINKING_KEY;
   const [mode, setMode] = useState<Mode>("code");
   // Approval policy for the run (Спрашивать / Контроль риска / Без ограничений).
   // Local run-mode — passed per-send into the code-agent stream;
@@ -56,22 +63,22 @@ export function Composer({
   // bypass; an explicit stored choice is preserved.
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(() => {
     try {
-      const v = localStorage.getItem(PERMISSION_MODE_KEY);
-      return v === "ask" || v === "accept_edits" ? v : "bypass";
+      const v = localStorage.getItem(permissionKey);
+      return v === "ask" || v === "accept_edits" || v === "bypass" ? v : privateHelpnet ? "ask" : "bypass";
     } catch {
-      return "bypass";
+      return privateHelpnet ? "ask" : "bypass";
     }
   });
   useEffect(() => {
     try {
-      localStorage.setItem(PERMISSION_MODE_KEY, permissionMode);
+      localStorage.setItem(permissionKey, permissionMode);
     } catch {
       /* quota / private mode — non-fatal */
     }
-  }, [permissionMode]);
+  }, [permissionKey, permissionMode]);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => {
     try {
-      const value = localStorage.getItem(THINKING_KEY);
+      const value = localStorage.getItem(thinkingKey);
       if (value === "1") return "xhigh";
       if (value === "low" || value === "medium" || value === "xhigh") return value;
       return "none";
@@ -81,11 +88,11 @@ export function Composer({
   });
   useEffect(() => {
     try {
-      localStorage.setItem(THINKING_KEY, reasoningEffort);
+      localStorage.setItem(thinkingKey, reasoningEffort);
     } catch {
       /* quota / private mode — non-fatal */
     }
-  }, [reasoningEffort]);
+  }, [thinkingKey, reasoningEffort]);
   // Attached resources: the file is UPLOADED (registered) on pick — NOT processed.
   // Its content is read later, on demand, by the agent's resource_process tool.
   // Kept across both modes; cleared after each send.
@@ -147,30 +154,31 @@ export function Composer({
   // Hand the Shell a trigger for the hidden file input so the "+" menu's
   // "Прикрепить файл" can open it. Registered once on mount.
   useEffect(() => {
+    if (privateHelpnet) return;
     onAttachReady?.({
       openFilePicker: () => fileRef.current?.click(),
       attachFiles: (files) => { void onPickFiles(files); },
     });
-  }, [onAttachReady, sessionId]);
+  }, [onAttachReady, sessionId, privateHelpnet]);
 
   function submit() {
     const text = value.trim();
-    if (!text || submittingRef.current || stopPending) return;
+    if (!text || submittingRef.current || stopPending || (running && !allowSteering)) return;
     setSendError(null);
-    if (running && (attachments.length > 0 || uploading.length > 0)) {
+    if (running && !privateHelpnet && (attachments.length > 0 || uploading.length > 0)) {
       setSendError("Во время работы можно отправить текстовое уточнение. Вложения доступны для следующей задачи.");
       return;
     }
     // Variant Б: files still uploading/transcribing — defer this send. The
     // effect below re-fires submit() once `uploading` drains, by which point the
     // finished files are in `attachments`, so nothing is silently dropped.
-    if (uploading.length > 0) {
+    if (!privateHelpnet && uploading.length > 0) {
       setPendingSend(true);
       return;
     }
     // Only successfully-uploaded resources ride along; failed chips are dropped.
     const ready = attachments.filter((a) => a.status === "ready");
-    const staged = ready.length ? ready : undefined;
+    const staged = !privateHelpnet && ready.length ? ready : undefined;
     submittingRef.current = true;
     setSubmitting(true);
     void onSend(text, mode, staged, permissionMode, reasoningEffort)
@@ -205,7 +213,7 @@ export function Composer({
   }
 
   async function onPickFiles(files: FileList | File[] | null) {
-    if (!files || files.length === 0) return;
+    if (privateHelpnet || !files || files.length === 0) return;
     const picked = Array.from(files);
     // Show a transient "загрузка…" chip per file while its UPLOAD is in flight
     // (registration only — no processing). The raw File is used solely here and
@@ -272,8 +280,8 @@ export function Composer({
             effort={reasoningEffort}
             onChange={setReasoningEffort}
           />
-          <MicButton onText={(t) => onChange(value ? `${value} ${t}` : t)} disabled={submitting} />
-          <button
+          {!privateHelpnet && <MicButton onText={(t) => onChange(value ? `${value} ${t}` : t)} disabled={submitting} />}
+          {!privateHelpnet && onPlugins && <button
             type="button"
             onClick={onPlugins}
             title="Скиллы, плагины, инструменты (⌘K)"
@@ -281,11 +289,13 @@ export function Composer({
             className="ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line text-t2 transition-colors hover:bg-hover hover:text-tx"
           >
             <Blocks size={13} />
-          </button>
-          <PermissionModeChip mode={permissionMode} onChange={setPermissionMode} />
+          </button>}
+          {privateHelpnet
+            ? <div className="ml-auto"><PermissionModeChip mode={permissionMode} onChange={setPermissionMode} /></div>
+            : <PermissionModeChip mode={permissionMode} onChange={setPermissionMode} />}
           {usage && <ContextGauge usage={usage} tone={contextTone} />}
         </div>
-        {(attachments.length > 0 || uploading.length > 0) && (
+        {!privateHelpnet && (attachments.length > 0 || uploading.length > 0) && (
           <div className="mb-2 flex flex-wrap gap-1.5">
             {attachments.map((a, i) => (
               <span
@@ -345,14 +355,14 @@ export function Composer({
           </div>
         )}
         <div className="flex items-end gap-2.5 rounded-xl border border-line bg-surface px-3 py-2.5 focus-within:border-acl">
-          <input
+          {!privateHelpnet && <input
             ref={fileRef}
             type="file"
             multiple
             className="hidden"
             onChange={(e) => onPickFiles(e.target.files)}
-          />
-          <button
+          />}
+          {!privateHelpnet && onPlus && <button
             type="button"
             onClick={onPlus}
             disabled={attaching}
@@ -361,16 +371,19 @@ export function Composer({
             className="grid h-[31px] w-[31px] shrink-0 place-items-center rounded-lg border border-line text-t2 transition-colors hover:bg-hover hover:text-tx disabled:opacity-60"
           >
             <Plus size={16} />
-          </button>
+          </button>}
           <textarea
             ref={inputRef}
-            aria-label={running ? "Уточнение текущей задачи" : "Сообщение Elira"}
+            aria-label={privateHelpnet ? "Сообщение" : running ? "Уточнение текущей задачи" : "Сообщение Elira"}
             rows={1}
+            maxLength={privateHelpnet ? 8000 : undefined}
             value={value}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={onKey}
-            disabled={submitting}
-            placeholder={running ? "Добавь уточнение, не прерывая работу…  Enter — отправить" : "Опиши задачу или перетащи файл…  Enter — отправить"}
+            disabled={submitting || (running && !allowSteering)}
+            placeholder={privateHelpnet
+              ? running && !allowSteering ? "Задача выполняется…" : "Задача или вопрос по этому компьютеру…  Enter — отправить"
+              : running ? "Добавь уточнение, не прерывая работу…  Enter — отправить" : "Опиши задачу или перетащи файл…  Enter — отправить"}
             className="min-w-0 flex-1 resize-none bg-transparent text-sm leading-5 text-tx outline-none placeholder:text-mut"
           />
           {(running || stopPending) && (
@@ -388,7 +401,7 @@ export function Composer({
             <button
               type="button"
               onClick={submit}
-              disabled={submitting || stopPending || !value.trim()}
+              disabled={submitting || stopPending || (running && !allowSteering) || !value.trim()}
               aria-label={running ? "Отправить уточнение" : "Отправить"}
               title={running ? "Отправить, не прерывая работу Elira" : pendingSend ? "Отправлю, как только загрузится файл" : undefined}
               className={cn(

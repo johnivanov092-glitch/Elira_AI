@@ -30,12 +30,22 @@ export function lastAgentTurn(snapshot: RunSnapshot | null): AgentTurnData | und
 }
 
 export function noticeFor(turn: AgentTurnData): string {
+  if (turn.runControlState === "stopping") return "Останавливаю…";
+  if (turn.runControlState === "cancel_failed") {
+    return `Остановка не подтверждена: ${turn.cancelError || "сервер не подтвердил очистку ресурсов"}. Повтори остановку.`;
+  }
+  if (turn.runControlState === "stopped") return "Остановлено.";
   if (turn.error) return `Не получилось: ${turn.error}`;
   if (turn.stopReason === "cancelled") return "Остановлено.";
   if (turn.stopReason === "workflow_request" || turn.answerStatus === "needs_input") {
     return "Нужно подтверждение или ответ — открой этот разговор в чате.";
   }
   return "Ответа нет — открой разговор в чате, там видно, на чём остановилась.";
+}
+
+/** Cleanup still owns the run after its display stream has stopped. */
+export function runBusy(snapshot: RunSnapshot | null): boolean {
+  return Boolean(snapshot?.running || snapshot?.runControlState === "stopping" || snapshot?.runControlState === "cancel_failed");
 }
 
 /** The latest step note of a running turn, shortened for the bubble. */
@@ -77,7 +87,7 @@ export interface StateInput {
 
 export function deriveState({ snapshot, capturing, inputOpen, aloud, speakingUntil, now }: StateInput): CompanionState {
   if (capturing) return "looking";
-  if (lastAgentTurn(snapshot)?.running) return "thinking";
+  if (runBusy(snapshot)) return "thinking";
   if (aloud || now < speakingUntil) return "speaking";
   return inputOpen ? "listening" : "idle";
 }

@@ -12,7 +12,7 @@ from __future__ import annotations
 from app.utils.json_values import object_dict
 
 import json
-import hashlib
+import asyncio
 import logging
 import re
 import uuid
@@ -57,9 +57,18 @@ from app.application.library.runtime import inject_library_context
 from app.application.persona.service import PersonaPostTurnObservation
 from app.core.data_files import data_subdir
 from app.core.persona_defaults import DEFAULT_PROFILE
+from app.application.it_ops import helpnet_agent
+from app.infrastructure.it_ops import support as helpnet_store
 
 router = APIRouter(prefix="/api/code-agent", tags=["code-agent"])
 logger = logging.getLogger(__name__)
+
+
+def _helpnet_checked(action, *args, **kwargs):
+    try:
+        return action(*args, **kwargs)
+    except helpnet_store.Rejected as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
 
 CodeAgentMode = Literal["code", "search"]
 _FAVICON_MAX_BYTES = 128 * 1024
@@ -327,6 +336,7 @@ class CodeAgentRequest(BaseModel):
 
 
 class CodeAgentStreamRequest(CodeAgentRequest):
+    helpnet_device: str | None = Field(default=None, pattern=r"^client-[a-f0-9]{24}$")
     run_id: Optional[str] = Field(default=None, description="Client-provided ID; needed if you want to /cancel later")
     permission_mode: Literal["ask", "accept_edits", "bypass"] = Field(
         default="ask",
@@ -380,6 +390,7 @@ def _persona_observation(
 
 class CodeAgentCancelRequest(BaseModel):
     run_id: str
+    helpnet_device: str | None = Field(default=None, pattern=r"^client-[a-f0-9]{24}$")
 
 
 class ProjectPromptWriteRequest(BaseModel):
@@ -423,8 +434,9 @@ def _sse_format(event: dict[str, Any]) -> str:
 
 
 def _composer_workflow_run_id(code_agent_run_id: str) -> str:
-    digest = hashlib.sha256(str(code_agent_run_id).encode("utf-8")).hexdigest()[:40]
-    return f"wfr-code-{digest}"
+    from app.application.workflows.request_lifecycle import code_agent_workflow_root_run_id
+
+    return code_agent_workflow_root_run_id(code_agent_run_id)
 
 
 def _composer_workflow_attempt_run_id(
@@ -591,6 +603,17 @@ def _stream_with_workflow_requests(
 @router.post("/stream")
 def stream(payload: CodeAgentStreamRequest) -> StreamingResponse:
     run_id = payload.run_id or uuid.uuid4().hex
+    device = payload.helpnet_device
+    if device:
+        # Browser history, project paths and resource IDs cannot change the
+        # server's device context. Normal agent permissions remain unchanged.
+        bound = _helpnet_checked(helpnet_agent.prepare, run_id, device, payload.message)
+        bound["conversation_history"] = [ConversationMessage.model_validate(row) for row in bound["conversation_history"]]
+        payload = payload.model_copy(update=bound)
+    else:
+        _helpnet_checked(helpnet_agent.require_device, run_id, None)
+        if helpnet_agent.device_for_root(payload.project_root or "."):
+            raise HTTPException(403, "Для контекста поддержки требуется серверная привязка ПК.")
     history, historical_refs = _prepare_conversation_history(
         payload.conversation_history, run_id=run_id, session_id=payload.session_id,
     )
@@ -599,7 +622,7 @@ def stream(payload: CodeAgentStreamRequest) -> StreamingResponse:
         ref["resource_id"]: ref for ref in (*historical_refs, *current_refs)
     }.values())
     request_base_tools = _base_tools_for_request(payload.mode, resource_refs)
-    user_message = _inject_library_context(
+    user_message = payload.message if device else _inject_library_context(
         _inject_resource_context(
             _inject_attachment_context(payload.message, payload.attachments),
             current_refs,
@@ -608,7 +631,7 @@ def stream(payload: CodeAgentStreamRequest) -> StreamingResponse:
         query=payload.message,
     )
     profile_name = DEFAULT_PROFILE  # one live persona; payload.profile_name from old clients is ignored
-    persona_observation = _persona_observation(
+    persona_observation = None if device else _persona_observation(
         dialog_id=run_id,
         session_id=payload.session_id,
         profile_name=profile_name,
@@ -655,11 +678,14 @@ def stream(payload: CodeAgentStreamRequest) -> StreamingResponse:
                 reasoning_effort=payload.reasoning_effort,
                 resource_refs=resource_refs,
             )
-            for event in _stream_with_workflow_requests(
+            events = _stream_with_workflow_requests(
                 events,
                 code_agent_run_id=run_id,
                 permission_mode=payload.permission_mode,
-            ):
+            )
+            if device:
+                events = helpnet_agent.track_stream(events, run_id, device)
+            for event in events:
                 if persona_observation is not None:
                     persona_observation.record_event(event)
                 yield _sse_format(event)
@@ -688,15 +714,47 @@ def stream(payload: CodeAgentStreamRequest) -> StreamingResponse:
     )
 
 
+def helpnet_compat_reply(device: str, question: str, request_id: str) -> str:
+    """Retain the older JSON API while entering the same stream handler."""
+    from app.application.it_ops.support_chat import request_key
+    run_id = request_key(device, request_id)
+    _, cached = _helpnet_checked(helpnet_store.prepare_reply, device, request_id, question)
+    if cached is not None:
+        return cached
+    _, cached = _helpnet_checked(helpnet_store.prepare_reply, device, run_id, question)
+    if cached is not None:
+        return cached
+    response = stream(CodeAgentStreamRequest(message=question, project_root="",
+                                             helpnet_device=device, run_id=run_id))
+    async def consume():
+        answer = ""
+        async for chunk in response.body_iterator:
+            text = chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+            event = json.loads(text.removeprefix("data: ").strip())
+            if event.get("type") == "final_response":
+                answer = str(event.get("text") or "")
+            if event.get("type") == "done" and not event.get("ok"):
+                _helpnet_checked(helpnet_store.target, device)
+                raise RuntimeError(str(event.get("error") or "Прогон ожидает продолжения в интерфейсе агента."))
+        if not answer:
+            raise RuntimeError("Агент не вернул ответ.")
+        return answer
+    return asyncio.run(consume())
+
+
 class CodeAgentUserInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(min_length=1, max_length=128)
     request_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     message: str = Field(min_length=1, max_length=16000)
+    helpnet_device: str | None = Field(default=None, pattern=r"^client-[a-f0-9]{24}$")
 
 
 @router.post("/runs/{run_id}/input")
 def user_input(run_id: str, payload: CodeAgentUserInput) -> dict:
+    device = _helpnet_checked(helpnet_agent.require_device, run_id, payload.helpnet_device)
+    if device and payload.session_id != "helpnet:" + device:
+        raise HTTPException(403, "Уточнение не принадлежит чату ПК.")
     try:
         return queue_session_input(run_id, payload.session_id, payload.request_id, payload.message)
     except SessionInputError as exc:
@@ -706,7 +764,10 @@ def user_input(run_id: str, payload: CodeAgentUserInput) -> dict:
 
 
 @router.get("/runs/{run_id}/inputs")
-def user_inputs(run_id: str, session_id: str) -> dict:
+def user_inputs(run_id: str, session_id: str, helpnet_device: str | None = None) -> dict:
+    device = _helpnet_checked(helpnet_agent.require_device, run_id, helpnet_device)
+    if device and session_id != "helpnet:" + device:
+        raise HTTPException(403, "Уточнение не принадлежит чату ПК.")
     try:
         return {"items": session_user_inputs(run_id, session_id)}
     except SessionInputError as exc:
@@ -716,9 +777,11 @@ def user_inputs(run_id: str, session_id: str) -> dict:
 
 
 @router.post("/runs/{run_id}/resume")
-def resume_run(run_id: str) -> StreamingResponse:
+def resume_run(run_id: str, helpnet_device: str | None = None) -> StreamingResponse:
     """Continue a persisted interrupted/partial run with the same run id."""
     from app.application.code_agent.run_journal import RunJournal
+
+    device = _helpnet_checked(helpnet_agent.require_device, run_id, helpnet_device)
 
     try:
         journal = RunJournal.load(run_id)
@@ -730,11 +793,15 @@ def resume_run(run_id: str) -> StreamingResponse:
     request_data = state.get("request") or {}
     if not isinstance(request_data, dict):
         raise HTTPException(status_code=409, detail=f"run request is invalid: {run_id}")
+    if helpnet_agent.device_for_root(request_data.get("project_root") or ".") != device:
+        raise HTTPException(403, "Контекст прогона не совпадает с чатом ПК.")
+    if device:
+        _helpnet_checked(helpnet_store.resume_agent_run, run_id, device)
     attempt_number = int(state.get("resume_count") or 0) + 2
     root_workflow_run_id = _composer_workflow_run_id(run_id)
     workflow_run_id = _composer_workflow_attempt_run_id(run_id, attempt_number)
     profile_name = DEFAULT_PROFILE
-    persona_observation = _persona_observation(
+    persona_observation = None if device else _persona_observation(
         dialog_id=f"{run_id}:attempt-{attempt_number}",
         session_id=request_data.get("session_id"),
         profile_name=profile_name,
@@ -758,14 +825,17 @@ def resume_run(run_id: str) -> StreamingResponse:
         # original run.
         events = stream_resume_session(run_id)
         permission_mode = str(request_data.get("permission_mode") or "ask")
-        for event in _stream_with_workflow_requests(
+        events = _stream_with_workflow_requests(
             events,
             code_agent_run_id=run_id,
             permission_mode=permission_mode,
             workflow_run_id=workflow_run_id,
             workflow_root_run_id=root_workflow_run_id,
             workflow_attempt_number=attempt_number,
-        ):
+        )
+        if device:
+            events = helpnet_agent.track_stream(events, run_id, device)
+        for event in events:
             if persona_observation is not None:
                 persona_observation.record_event(event)
             yield _sse_format(event)
@@ -789,6 +859,7 @@ def resume_run(run_id: str) -> StreamingResponse:
 
 @router.post("/cancel")
 def cancel(payload: CodeAgentCancelRequest) -> dict[str, Any]:
+    _helpnet_checked(helpnet_agent.require_device, payload.run_id, payload.helpnet_device, active=False)
     # Delivery: a Stop must terminate the WHOLE session (all remaining slices),
     # not just the live slice — the session flag covers the between-slice gap.
     try:

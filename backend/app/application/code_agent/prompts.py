@@ -145,6 +145,11 @@ def _build_turn_context(
 ) -> str:
 
     from app.application.calculation.calendar_ops import runtime_date_context
+    from app.application.it_ops.helpnet_agent import device_for_root, instructions
+
+    device = device_for_root(project_root)
+    if device:
+        return "Дата runtime: " + runtime_date_context() + "\n\n" + instructions(device)
 
     parts: list[str] = [
         "Рабочая папка: " + json.dumps(str(project_root), ensure_ascii=False),
@@ -205,6 +210,10 @@ def _build_turn_context(
 
 def _build_project_context(project_root: Path, working_dir: Path | str | None = None) -> str:
     """Project instructions/facts are loaded once when project tools are activated."""
+    from app.application.it_ops.helpnet_agent import device_for_root, instructions
+    device = device_for_root(project_root)
+    if device:
+        return instructions(device)
     from app.application.instructions.loader import load_instructions
     from app.application.projects.scope import project_scope_id as _scope_id
 

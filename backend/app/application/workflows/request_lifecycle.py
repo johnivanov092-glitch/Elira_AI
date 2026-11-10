@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,29 @@ _TERMINAL_REQUEST_STATUSES = {"resolved", "declined", "cancelled", "expired"}
 _RESOLUTIONS_CONTEXT_KEY = "_workflow_request_resolutions"
 _CODE_AGENT_WORKFLOW_ID = "builtin-composer-runtime"
 _CODE_AGENT_TRIGGER_SOURCE = "code_agent_stream"
+
+
+def code_agent_workflow_root_run_id(code_agent_run_id: str) -> str:
+    digest = hashlib.sha256(str(code_agent_run_id).encode("utf-8")).hexdigest()[:40]
+    return f"wfr-code-{digest}"
+
+
+def is_code_agent_workflow_run(run: dict[str, Any], code_agent_run_id: str) -> bool:
+    """Check the immutable composer ancestry, including resumed attempts."""
+    context = run.get("context") or {}
+    if not isinstance(context, dict):
+        return False
+    root = code_agent_workflow_root_run_id(code_agent_run_id)
+    attempt = context.get("attempt_number")
+    if (run.get("workflow_id") != _CODE_AGENT_WORKFLOW_ID
+            or run.get("trigger_source") != _CODE_AGENT_TRIGGER_SOURCE
+            or context.get("code_agent_run_id") != code_agent_run_id
+            or context.get("workflow_root_run_id") != root
+            or not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1):
+        return False
+    if attempt == 1:
+        return run.get("run_id") == root
+    return bool(re.fullmatch(re.escape(root) + rf"-a{attempt}-[a-f0-9]{{8}}", str(run.get("run_id") or "")))
 
 
 def execute_request_step(
@@ -272,6 +297,7 @@ def list_requests(
     status: str | None = None,
     limit: int = 100,
     offset: int = 0,
+    code_agent_run_ids: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     return list_workflow_requests(
         db_path=db_path,
@@ -279,6 +305,7 @@ def list_requests(
         status=status,
         limit=limit,
         offset=offset,
+        code_agent_run_ids=code_agent_run_ids,
     )
 
 

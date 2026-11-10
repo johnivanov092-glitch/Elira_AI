@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, CircleAlert, CircleDashed, Code, FileSearch, FolderOpen, Globe, ListChecks, Sparkles, UploadCloud, Wand2 } from "lucide-react";
+import { Code, FileSearch, FolderOpen, Globe, UploadCloud, Wand2 } from "lucide-react";
 import { waitForBackend } from "../api/client";
+import { openHelpnetWorkspace } from "../api/helpnet";
 import type { ResourceAttachment } from "../api/resources";
 import {
   type CodeAgentMode,
@@ -19,6 +20,7 @@ import type { Turn } from "./types";
 import { deserializeTurns, serializeTurns } from "./turnCodec";
 import { pickFolder } from "../pickFolder";
 import { cn } from "../ui/cn";
+import { EliraMark } from "../ui/EliraMark";
 import { deriveArtifacts, fileArtifactKey, downloadArtifactKey, serverArtifactKey } from "./artifacts";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
@@ -31,7 +33,7 @@ import { WorkflowRequestTray } from "./WorkflowRequestCard";
 import { useAgentRun } from "./useAgentRun";
 import * as bg from "./backgroundRuns";
 import { bindingFromSession, persistProjectSelection, startWithServerSession } from "./sessionBinding";
-import { taskHistoryItems } from "./taskHistory";
+import { ChatTasks } from "./sharedChatTasks";
 
 let _draftSeq = 0;
 const newDraftKey = () => `draft-${Date.now()}-${++_draftSeq}`;
@@ -51,6 +53,14 @@ export default function WorkspaceShell() {
   const attachControls = useRef<ComposerAttachControls | null>(null);
   const [project, setProject] = useState("");
   const [connected, setConnected] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem("elira.sidebar.collapsed") === "true"; }
+    catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("elira.sidebar.collapsed", String(sidebarCollapsed)); }
+    catch { /* The layout remains usable when browser storage is unavailable. */ }
+  }, [sidebarCollapsed]);
   const [dragging, setDragging] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [input, setInput] = useState("");
@@ -395,14 +405,23 @@ export default function WorkspaceShell() {
 
   const showPreview = previewOpen;
 
+  async function openSupport() {
+    try { await openHelpnetWorkspace(); }
+    catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Не удалось открыть Helpnet.");
+    }
+  }
+
   return (
     <div
       className={cn(
         "grid h-screen grid-rows-[minmax(0,1fr)] overflow-hidden bg-bg font-sans text-tx",
-        showPreview ? "grid-cols-[236px_minmax(0,1fr)_minmax(360px,460px)]" : "grid-cols-[236px_minmax(0,1fr)]",
+        sidebarCollapsed
+          ? showPreview ? "grid-cols-[minmax(0,1fr)_minmax(360px,460px)]" : "grid-cols-[minmax(0,1fr)]"
+          : showPreview ? "grid-cols-[236px_minmax(0,1fr)_minmax(360px,460px)]" : "grid-cols-[236px_minmax(0,1fr)]",
       )}
     >
-      <Sidebar
+      {!sidebarCollapsed && <Sidebar
         connected={connected}
         sessions={sessions}
         activeId={sessionId}
@@ -411,15 +430,18 @@ export default function WorkspaceShell() {
         onDelete={deleteSession}
         onRename={renameSession}
         onTogglePin={togglePin}
-      />
+        onCollapse={() => setSidebarCollapsed(true)}
+      />}
 
       <section className="relative flex min-h-0 min-w-0 flex-col">
         <Topbar
           project={project}
           onPickProject={pick}
+          onSupport={() => { void openSupport(); }}
           onSettings={() => { setSettingsSection(undefined); setSettingsOpen(true); }}
           previewOpen={previewOpen}
           onTogglePreview={() => setPreviewOpen((v) => !v)}
+          onExpandSidebar={sidebarCollapsed ? () => setSidebarCollapsed(false) : undefined}
         />
 
         <div
@@ -437,7 +459,7 @@ export default function WorkspaceShell() {
           {run.turns.length > 0 ? (
             <>
               <Transcript turns={run.turns} onResume={run.resume} />
-              <TaskHistory ledger={run.taskLedger} turns={run.turns} />
+              <ChatTasks ledger={run.taskLedger} turns={run.turns} />
             </>
           ) : (
             <ChatEmptyState hasProject={!!project} onPick={pick} onSuggest={(p) => setInput(p)} />
@@ -471,35 +493,6 @@ export default function WorkspaceShell() {
   );
 }
 
-function TaskHistory({ ledger, turns }: { ledger: bg.RunSnapshot["taskLedger"]; turns: Turn[] }) {
-  const items = taskHistoryItems(ledger, turns);
-  if (items.length === 0) return null;
-  return (
-    <details className="mx-auto mb-5 max-w-[760px] border-t border-line px-5 pt-2 text-[12px]">
-      <summary className="flex cursor-pointer list-none items-center gap-2 py-1.5 text-t2 hover:text-tx">
-        <ListChecks size={14} className="text-ac" />
-        <span className="font-medium">Задачи чата</span>
-        <span className="text-mut">· последние {items.length}</span>
-        <ChevronDown size={13} className="ml-auto text-mut" />
-      </summary>
-      <ul className="divide-y divide-line/70 border-t border-line/70">
-        {items.map((item) => {
-          const Icon = item.type === "final" ? CheckCircle2 : item.type === "error" ? CircleAlert : CircleDashed;
-          const state = item.type === "final" ? "готово" : item.type === "error" ? "не завершено" : "частично";
-          const cls = item.type === "final" ? "text-success" : item.type === "error" ? "text-danger" : "text-ac";
-          return (
-            <li key={`${item.timestamp}:${item.action}`} className="flex min-w-0 items-start gap-2 py-2">
-              <Icon size={13} className={`${cls} mt-0.5 shrink-0`} />
-              <span className="min-w-0 flex-1 truncate text-t2" title={item.label}>{item.label}</span>
-              <span className={`${cls} shrink-0 text-[11px]`}>{state}</span>
-            </li>
-          );
-        })}
-      </ul>
-    </details>
-  );
-}
-
 const SUGGESTIONS: { icon: typeof Code; title: string; text: string; prompt: string }[] = [
   { icon: Code, title: "Создать страницу", text: "лендинг / HTML по описанию", prompt: "Создай аккуратный одностраничный лендинг: " },
   { icon: Globe, title: "Найти в вебе", text: "поиск и краткая сводка", prompt: "Найди в интернете и кратко суммируй: " },
@@ -511,8 +504,8 @@ function ChatEmptyState({ hasProject, onPick, onSuggest }: { hasProject: boolean
   return (
     <div className="mx-auto flex h-full max-w-[600px] flex-col items-center justify-center gap-6 px-6 text-center">
       <div className="flex flex-col items-center gap-3">
-        <span className="grid h-14 w-14 place-items-center rounded-2xl bg-acs text-ac">
-          <Sparkles size={26} />
+        <span className="grid h-14 w-14 place-items-center">
+          <EliraMark className="h-14 w-14" id="elira-welcome" />
         </span>
         <div className="text-[22px] font-semibold tracking-tight">Чем помочь?</div>
         <p className="max-w-[440px] text-[13.5px] leading-relaxed text-t2">

@@ -149,7 +149,9 @@ def _base_tool_schemas() -> list[dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read a plain text file. Returns lines with line numbers. "
+                "description": "Read a contiguous, bounded page of a plain text file with line numbers. "
+                               "Follow next_read using the same path and its opaque cursor until EOF; "
+                               "a cursor binds the file version and continues within a very long line. "
                                "For PDF/Office or OCR, read the matching skill and run its script; "
                                "materialize attached ResourceRefs first.",
                 "parameters": {
@@ -158,6 +160,7 @@ def _base_tool_schemas() -> list[dict[str, Any]]:
                         "path": {"type": "string", "description": "Relative paths start at project root; any absolute filesystem path is accepted."},
                         "offset": {"type": "integer", "description": "Starting line (0-based). Default 0."},
                         "limit": {"type": "integer", "description": "Max lines to read. Default 2000."},
+                        "cursor": {"type": "string", "description": "Opaque next_cursor from the previous page of this file. Overrides offset; limit remains a line count. Omit to restart after file changes."},
                     },
                     "required": ["path"],
                 },

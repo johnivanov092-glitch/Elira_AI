@@ -1,8 +1,9 @@
 import { FileText, Loader2 } from "lucide-react";
 import { AgentTurnView } from "./AgentTurn";
+import type { ApiTransport } from "../api/client";
 import type { FileEntry, Turn } from "./types";
 
-export function Transcript({ turns, onResume }: { turns: Turn[]; onResume?: (turnId: string, runId: string) => void }) {
+export function Transcript({ turns, onResume, apiTransport, showStreamingDraft = false }: { turns: Turn[]; onResume?: (turnId: string, runId: string) => void; apiTransport?: ApiTransport; showStreamingDraft?: boolean }) {
   return (
     <div className="mx-auto max-w-[760px] px-5 py-5">
       {turns.map((t) => {
@@ -29,7 +30,7 @@ export function Transcript({ turns, onResume }: { turns: Turn[]; onResume?: (tur
             </div>
           );
         }
-        return <AgentTurnView key={t.id} turn={t} onResume={onResume} />;
+        return <AgentTurnView key={t.id} turn={t} onResume={onResume} apiTransport={apiTransport} showStreamingDraft={showStreamingDraft} />;
       })}
     </div>
   );

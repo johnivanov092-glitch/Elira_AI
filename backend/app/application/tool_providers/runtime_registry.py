@@ -26,6 +26,14 @@ def build_runtime_tool_registry(
     requested by the model.
     """
     root = Path(project_root).expanduser().resolve()
+    from app.application.it_ops.helpnet_agent import device_for_root
+    device = device_for_root(root)
+    if device:
+        from app.application.tool_providers.helpnet import HelpnetToolProvider
+        return ToolRegistry([
+            HelpnetToolProvider(root, device, builtin_tool_names),
+            *build_mcp_providers(mcp_server_ids, schema_queries=dict(mcp_schema_queries or {})),
+        ])
     providers: list[ToolProvider] = []
     if include_builtin:
         providers.append(BuiltinToolProvider(root, builtin_tool_names))

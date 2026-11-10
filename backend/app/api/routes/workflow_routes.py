@@ -5,7 +5,10 @@ import logging
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+
+from app.application.it_ops import helpnet_agent
+from app.infrastructure.it_ops import support as helpnet_store
 
 from app.application.workflows.db_path import get_workflow_db_path
 from app.application.workflows.runtime import (
@@ -17,6 +20,7 @@ from app.application.workflows.request_lifecycle import (
     get_request as _app_get_workflow_request,
     list_requests as _app_list_workflow_requests,
     resolve_request as _app_resolve_workflow_request,
+    is_code_agent_workflow_run,
 )
 from app.application.workflows.store import (
     create_workflow_template as _app_create_workflow_template,
@@ -79,6 +83,59 @@ class VaultPathRequest(BaseModel):
 class VaultMigrationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     secret_ref: str
+
+
+class ScopedWorkflowRequestResolve(WorkflowRequestResolve):
+    helpnet_device: str | None = Field(default=None, pattern=r"^client-[a-f0-9]{24}$")
+    code_agent_run_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+
+class ScopedWorkflowResumeRequest(WorkflowResumeRequest):
+    helpnet_device: str | None = Field(default=None, pattern=r"^client-[a-f0-9]{24}$")
+    code_agent_run_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+
+def _helpnet_scope(device: str | None, code_run_id: str | None) -> frozenset[str] | None:
+    if device is None and code_run_id is None:
+        return None
+    if not device or not code_run_id:
+        raise HTTPException(403, "Требуется привязка к чату ПК и корневому прогону.")
+    try:
+        helpnet_agent.require_device(code_run_id, device)
+        if helpnet_store.agent_run_root(code_run_id) != code_run_id:
+            raise HTTPException(403, "Требуется корневой прогон выбранного чата ПК.")
+        return frozenset(helpnet_store.agent_run_ids(code_run_id))
+    except helpnet_store.Rejected as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+def _workflow_visible(run: dict | None, scope: frozenset[str] | None) -> bool:
+    if not run:
+        return False
+    code_run_id = str((run.get("context") or {}).get("code_agent_run_id") or "")
+    bound_root = helpnet_store.agent_run_root(code_run_id) if code_run_id else None
+    if bound_root is None:
+        return scope is None
+    return scope is not None and code_run_id in scope and is_code_agent_workflow_run(run, code_run_id)
+
+
+def _require_workflow_scope(run: dict, scope: frozenset[str] | None) -> None:
+    if not _workflow_visible(run, scope):
+        raise HTTPException(403, "Workflow не принадлежит выбранному чату ПК и прогону.")
+
+
+def _visible_page(fetch, visible, *, limit: int, offset: int):
+    # Filter before applying the public page, so other PCs cannot displace the
+    # selected PC's request or leak through an unscoped ordinary request tray.
+    items = []
+    source_offset = 0
+    while True:
+        rows, total = fetch(limit=500, offset=source_offset)
+        items.extend(row for row in rows if visible(row))
+        source_offset += len(rows)
+        if not rows or source_offset >= total:
+            break
+    return items[offset:offset + limit], len(items)
 
 
 def _workflow_db_path():
@@ -295,6 +352,9 @@ def delete_workflow(workflow_id: str):
 
 @router.post("/workflow-runs", response_model=WorkflowRun, summary="Start workflow run")
 def create_workflow_run(body: WorkflowRunCreate):
+    authored_code_run_id = str(body.context.get("code_agent_run_id") or "")
+    if authored_code_run_id and helpnet_store.agent_run_root(authored_code_run_id):
+        raise HTTPException(403, "Привязанный прогон ПК создаётся только агентным маршрутом.")
     try:
         return _app_start_workflow_run(
             db_path=_workflow_db_path(),
@@ -316,25 +376,34 @@ def list_workflow_runs(
     status: str | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    helpnet_device: str | None = Query(None, pattern=r"^client-[a-f0-9]{24}$"),
+    code_agent_run_id: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
 ):
-    runs, total = _app_list_workflow_runs(
-        db_path=_workflow_db_path(),
-        workflow_id=workflow_id,
-        status=status,
-        limit=limit,
-        offset=offset,
+    scope = _helpnet_scope(helpnet_device, code_agent_run_id)
+    db_path = _workflow_db_path()
+    runs, total = _visible_page(
+        lambda **page: _app_list_workflow_runs(
+            db_path=db_path, workflow_id=workflow_id, status=status,
+            code_agent_run_ids=sorted(scope) if scope is not None else None, **page,
+        ),
+        lambda run: _workflow_visible(run, scope), limit=limit, offset=offset,
     )
     return WorkflowRunListResponse(runs=runs, total=total)
 
 
 @router.get("/workflow-runs/{run_id}", response_model=WorkflowRun, summary="Get workflow run")
-def get_workflow_run(run_id: str):
+def get_workflow_run(
+    run_id: str,
+    helpnet_device: str | None = Query(None, pattern=r"^client-[a-f0-9]{24}$"),
+    code_agent_run_id: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
+):
     run = _app_get_workflow_run(
         db_path=_workflow_db_path(),
         run_id=run_id,
     )
     if not run:
         raise HTTPException(404, f"Workflow run '{run_id}' not found")
+    _require_workflow_scope(run, _helpnet_scope(helpnet_device, code_agent_run_id))
     return run
 
 
@@ -348,11 +417,15 @@ def list_workflow_run_requests(
     status: str | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    helpnet_device: str | None = Query(None, pattern=r"^client-[a-f0-9]{24}$"),
+    code_agent_run_id: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
 ):
     db_path = _workflow_db_path()
     _app_init_workflow_db(db_path=db_path)
-    if not _app_get_workflow_run(db_path=db_path, run_id=run_id):
+    run = _app_get_workflow_run(db_path=db_path, run_id=run_id)
+    if not run:
         raise HTTPException(404, f"Workflow run '{run_id}' not found")
+    _require_workflow_scope(run, _helpnet_scope(helpnet_device, code_agent_run_id))
     requests, total = _app_list_workflow_requests(
         db_path=db_path,
         run_id=run_id,
@@ -372,13 +445,25 @@ def list_workflow_requests(
     status: str | None = Query("pending"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    helpnet_device: str | None = Query(None, pattern=r"^client-[a-f0-9]{24}$"),
+    code_agent_run_id: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
 ):
     db_path = _workflow_db_path()
-    requests, total = _app_list_workflow_requests(
-        db_path=db_path,
-        status=status,
-        limit=limit,
-        offset=offset,
+    scope = _helpnet_scope(helpnet_device, code_agent_run_id)
+    runs = {}
+
+    def visible(request):
+        run_id = request["run_id"]
+        if run_id not in runs:
+            runs[run_id] = _app_get_workflow_run(db_path=db_path, run_id=run_id)
+        return _workflow_visible(runs[run_id], scope)
+
+    requests, total = _visible_page(
+        lambda **page: _app_list_workflow_requests(
+            db_path=db_path, status=status,
+            code_agent_run_ids=sorted(scope) if scope is not None else None, **page,
+        ),
+        visible, limit=limit, offset=offset,
     )
     return WorkflowRequestListResponse(requests=requests, total=total)
 
@@ -388,12 +473,18 @@ def list_workflow_requests(
     response_model=WorkflowRequest,
     summary="Get workflow request",
 )
-def get_workflow_request(request_id: str):
+def get_workflow_request(
+    request_id: str,
+    helpnet_device: str | None = Query(None, pattern=r"^client-[a-f0-9]{24}$"),
+    code_agent_run_id: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
+):
     db_path = _workflow_db_path()
     _app_init_workflow_db(db_path=db_path)
     request = _app_get_workflow_request(db_path=db_path, request_id=request_id)
     if not request:
         raise HTTPException(404, f"Workflow request '{request_id}' not found")
+    run = _app_get_workflow_run(db_path=db_path, run_id=request["run_id"])
+    _require_workflow_scope(run or {}, _helpnet_scope(helpnet_device, code_agent_run_id))
     return request
 
 
@@ -402,9 +493,14 @@ def get_workflow_request(request_id: str):
     response_model=WorkflowRequestResolveResponse,
     summary="Resolve workflow request",
 )
-def resolve_workflow_request(request_id: str, body: WorkflowRequestResolve):
+def resolve_workflow_request(request_id: str, body: ScopedWorkflowRequestResolve):
     db_path = _workflow_db_path()
     _app_init_workflow_db(db_path=db_path)
+    request = _app_get_workflow_request(db_path=db_path, request_id=request_id)
+    if not request:
+        raise HTTPException(404, f"Workflow request '{request_id}' not found")
+    run = _app_get_workflow_run(db_path=db_path, run_id=request["run_id"])
+    _require_workflow_scope(run or {}, _helpnet_scope(body.helpnet_device, body.code_agent_run_id))
     try:
         return _app_resolve_workflow_request(
             db_path=db_path,
@@ -421,11 +517,19 @@ def resolve_workflow_request(request_id: str, body: WorkflowRequestResolve):
 
 
 @router.post("/workflow-runs/{run_id}/resume", response_model=WorkflowRun, summary="Resume paused workflow run")
-def resume_workflow_run(run_id: str, body: WorkflowResumeRequest):
+def resume_workflow_run(run_id: str, body: ScopedWorkflowResumeRequest):
+    db_path = _workflow_db_path()
+    run = _app_get_workflow_run(db_path=db_path, run_id=run_id)
+    if not run:
+        raise HTTPException(404, f"Workflow run '{run_id}' not found")
+    scope = _helpnet_scope(body.helpnet_device, body.code_agent_run_id)
+    _require_workflow_scope(run, scope)
+    if scope is not None:
+        raise HTTPException(409, "Продолжайте прогон ПК через /api/code-agent/runs/{run_id}/resume.")
     try:
         return _app_resume_workflow_run(
             run_id,
-            db_path=_workflow_db_path(),
+            db_path=db_path,
             context_patch=body.context_patch,
         )
     except ValueError as exc:
@@ -435,11 +539,23 @@ def resume_workflow_run(run_id: str, body: WorkflowResumeRequest):
 
 
 @router.post("/workflow-runs/{run_id}/cancel", response_model=WorkflowRun, summary="Cancel workflow run")
-def cancel_workflow_run(run_id: str):
+def cancel_workflow_run(
+    run_id: str,
+    helpnet_device: str | None = Query(None, pattern=r"^client-[a-f0-9]{24}$"),
+    code_agent_run_id: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
+):
+    db_path = _workflow_db_path()
+    run = _app_get_workflow_run(db_path=db_path, run_id=run_id)
+    if not run:
+        raise HTTPException(404, f"Workflow run '{run_id}' not found")
+    scope = _helpnet_scope(helpnet_device, code_agent_run_id)
+    _require_workflow_scope(run, scope)
+    if scope is not None:
+        raise HTTPException(409, "Останавливайте прогон ПК через /api/code-agent/cancel.")
     try:
         return _app_cancel_workflow_run(
             run_id,
-            db_path=_workflow_db_path(),
+            db_path=db_path,
         )
     except ValueError as exc:
         if "not found" in str(exc).lower():

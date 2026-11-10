@@ -24,6 +24,17 @@ if defined FOUNDATION_ROOT (
         pause
         exit /b 1
     )
+    rem Visibility relay only: the installed service remains the sole lifecycle owner.
+    if "%~1"=="--helpnet" (
+        "%FOUNDATION_ROOT%\python\python.exe" -I -S -B "%REPO_ROOT%\scripts\activate_elira.py" --target helpnet
+    ) else (
+        "%FOUNDATION_ROOT%\python\python.exe" -I -S -B "%REPO_ROOT%\scripts\activate_elira.py" --target main
+    )
+    if errorlevel 1 (
+        echo [ERROR] The running Elira window could not be restored. No second backend was started.
+        pause
+        exit /b 1
+    )
     exit /b 0
 )
 if exist "%ProgramFiles%\EliraFoundation" (

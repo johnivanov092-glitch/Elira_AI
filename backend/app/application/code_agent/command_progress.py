@@ -9,6 +9,10 @@ a repeat limit, as before 2026-10-11 — a skill run with the same command line
 and a rewritten --input file is new work, not a loop. The limit steers: the
 repeat is not executed and the model answers from what it already has; the
 notice is never the answer.
+
+John 2026-11-09: versioned file pages already present in context also use
+bounded recovery. Fresh pages, changed files and rehydration after compaction
+are never counted as stale reads; their sequence is independent of Web calls.
 """
 from __future__ import annotations
 
@@ -69,6 +73,7 @@ class CommandProgress:
         self._diagnostics: dict[str, str] = {}
         self._calls: dict[str, int] = {}
         self._sequence: list[str] = []
+        self._file_sequence: list[str] = []
         self._pending_call: str | None = None
         self._call_notice: dict[str, str] = {}
 
@@ -118,6 +123,10 @@ class CommandProgress:
         sequence = value.get("sequence")
         if isinstance(sequence, list):
             tracker._sequence = [key for key in sequence[-6:] if _valid_digest(key) and key in tracker._calls]
+        file_sequence = value.get("file_sequence")
+        if isinstance(file_sequence, list):
+            tracker._file_sequence = [key for key in file_sequence[-6:]
+                                     if _valid_digest(key) and key in tracker._calls]
         call_notice = value.get("call_notice")
         if (isinstance(call_notice, dict) and isinstance(call_notice.get("text"), str)
                 and _valid_digest(call_notice.get("key"))
@@ -136,6 +145,7 @@ class CommandProgress:
             "diagnostics": dict(self._diagnostics),
             "calls": dict(self._calls),
             "sequence": list(self._sequence),
+            "file_sequence": list(self._file_sequence),
             "call_notice": dict(self._call_notice),
         }
 
@@ -147,6 +157,7 @@ class CommandProgress:
         """New owner-supplied inputs permit another strategy after a blocked run."""
         self._calls.clear()
         self._sequence.clear()
+        self._file_sequence.clear()
         self._pending_call = None
         self._call_notice.clear()
     def _sync_epoch(self, epoch: str | int) -> None:
@@ -168,19 +179,27 @@ class CommandProgress:
         if tool_name not in REPEAT_LIMITED_TOOLS:
             return None
         key = _call_key(tool_name, arguments)
+        return self._count_repeat(tool_name, key)
+
+    def _count_repeat(self, tool_name: str, key: str, *, file_read: bool = False) -> dict[str, Any] | None:
+        """Shared bounded recovery for Web calls and proven stale file pages."""
         if self._call_notice.get("key") != key:
             self._call_notice.clear()
         count = self._calls.get(key, 0) + 1
         self._calls[key] = count
-        self._sequence = (self._sequence + [key])[-6:]
+        sequence = ((self._file_sequence if file_read else self._sequence) + [key])[-6:]
+        if file_read:
+            self._file_sequence = sequence
+        else:
+            self._sequence = sequence
         consecutive = 0
-        for previous in reversed(self._sequence):
+        for previous in reversed(sequence):
             if previous != key:
                 break
             consecutive += 1
-        alternating = (len(self._sequence) == 6 and self._sequence[0] != self._sequence[1]
-                       and self._sequence[::2] == [self._sequence[0]] * 3
-                       and self._sequence[1::2] == [self._sequence[1]] * 3)
+        alternating = (len(sequence) == 6 and sequence[0] != sequence[1]
+                       and sequence[::2] == [sequence[0]] * 3
+                       and sequence[1::2] == [sequence[1]] * 3)
         self._pending_call = key
         if consecutive < 5 and count < 6 and not alternating:
             return None
@@ -196,6 +215,37 @@ class CommandProgress:
         return {"status": "answer_only", "reason": "repeated_tool_call", "call_sha256": key,
                 "call_count": count, "consecutive_calls": consecutive, "alternating_cycle": alternating,
                 "business_outcome": "not_assessed", "text": text}
+
+    def observe_file_read(self, *, path: str, sha256: str, repeated: bool) -> dict[str, Any] | None:
+        """Count only pages already delivered and still present, never fresh reads.
+
+        Line-limit/cursor variations do not buy another budget for the same
+        unchanged file. A new page, a changed version or rehydration after
+        compaction is progress and starts a fresh stale-read streak.
+        """
+        key = _call_key("read_file", {"path": path, "sha256": sha256})
+        if not repeated:
+            self._calls.pop(key, None)
+            if self._call_notice.get("key") in self._file_sequence:
+                self._call_notice.clear()
+            self._file_sequence.clear()
+            return None
+        recovery = self._count_repeat("read_file", key, file_read=True)
+        self._pending_call = None  # this read has already completed
+        if recovery is not None:
+            recovery["text"] = ("[ВОССТАНОВЛЕНИЕ ХОДА ЗАДАЧИ] Повторные чтения не дали новых частей файла. "
+                                "Инструменты на этот ход отключены. Ответь по уже полученному тексту; "
+                                "явно укажи, какие части не удалось прочитать.")
+            self._call_notice = {"key": key, "text": recovery["text"]}
+            return recovery
+        if self._calls[key] == 3:
+            text = ("[ВОССТАНОВЛЕНИЕ ХОДА ЗАДАЧИ] Три повторных чтения уже полученных частей "
+                    "неизменного файла. Используй точное продолжение cursor из read_file "
+                    "или ответь по уже полученному тексту.")
+            self._call_notice = {"key": key, "text": text}
+            return {"status": "warning", "reason": "repeated_file_page", "text": text,
+                    "call_sha256": key, "call_count": self._calls[key]}
+        return None
 
     def observe(
         self,

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
-  Check, ChevronDown, ChevronRight, Download, FolderPlus, MessageSquare, Pencil, Pin, PinOff, Plus, Trash2, X,
+  Check, ChevronDown, ChevronRight, Download, FolderPlus, MessageSquare, PanelLeft, Pencil, Pin, PinOff, Plus, Trash2, X,
 } from "lucide-react";
 import type { CodeSessionMeta } from "../api/codeAgent";
 import { EliraMark } from "../ui/EliraMark";
@@ -11,7 +11,7 @@ import * as folders from "./chatFolders";
  *  Sessions and folder layout share the backend store.
  *  Render order: folders → pinned → plain. */
 export function Sidebar({
-  connected, sessions, activeId, onNew, onSelect, onDelete, onRename, onTogglePin,
+  connected, sessions, activeId, onNew, onSelect, onDelete, onRename, onTogglePin, onCollapse,
 }: {
   connected: boolean;
   sessions: CodeSessionMeta[];
@@ -21,6 +21,7 @@ export function Sidebar({
   onDelete: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onTogglePin: (id: string) => void;
+  onCollapse: () => void;
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -84,10 +85,15 @@ export function Sidebar({
   };
 
   return (
-    <aside className="flex min-h-0 flex-col border-r border-line bg-side">
+    <aside id="elira-sidebar" aria-label="Диалоги Elira" className="flex min-h-0 flex-col border-r border-line bg-side">
       <div className="flex items-center gap-2.5 px-4 pb-2.5 pt-3.5 text-[15px] font-medium">
         <EliraMark className="h-[22px] w-[22px] shrink-0" />
         Elira
+        <button type="button" onClick={onCollapse} aria-label="Скрыть список чатов" title="Скрыть список чатов"
+          aria-controls="elira-sidebar" aria-expanded="true"
+          className="ml-auto grid h-7 w-7 shrink-0 place-items-center rounded-full border border-line text-mut transition-colors hover:bg-hover hover:text-tx">
+          <PanelLeft size={16} />
+        </button>
       </div>
 
       <button

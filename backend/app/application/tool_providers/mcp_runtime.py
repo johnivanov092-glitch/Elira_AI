@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 from pathlib import Path
@@ -46,7 +47,10 @@ from app.core.data_files import data_file
 logger = logging.getLogger(__name__)
 
 
-CONFIG_PATH: Path = data_file("mcp_servers.json")
+CONFIG_PATH: Path = (
+    Path(os.environ["ELIRA_MCP_CONFIG_PATH"]).expanduser().resolve()
+    if os.environ.get("ELIRA_MCP_CONFIG_PATH") else data_file("mcp_servers.json")
+)
 _LOCK = threading.Lock()
 _START_LOCK = threading.Lock()
 _STARTING: dict[str, dict[str, Any]] = {}

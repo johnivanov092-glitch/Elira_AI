@@ -1,4 +1,4 @@
-import { API_BASE, ApiError, buildApiUrl, request, withAuth } from "./client";
+import { ApiError, buildApiUrl, request, withAuth, type ApiTransport } from "./client";
 import { toWireResource, type ResourceRef } from "./resources";
 import type { PermissionMode } from "./workflows";
 
@@ -17,12 +17,12 @@ function parseUserInput(value: unknown): UserInputReceipt {
   return { request_id: row.request_id, text: row.text, state: row.state };
 }
 
-export async function sendCodeAgentInput(runId: string, sessionId: string, requestId: string, text: string): Promise<UserInputReceipt> {
+export async function sendCodeAgentInput(runId: string, sessionId: string, requestId: string, text: string, helpnetDevice?: string, transport?: ApiTransport): Promise<UserInputReceipt> {
   const path = `/api/code-agent/runs/${encodeURIComponent(runId)}`;
   try {
     const row = parseUserInput(await request<unknown>(`${path}/input`, {
-      method: "POST", body: { session_id: sessionId, request_id: requestId, message: text }, timeoutMs: 10000,
-    }));
+      method: "POST", body: { session_id: sessionId, request_id: requestId, message: text, ...(helpnetDevice ? { helpnet_device: helpnetDevice } : {}) }, timeoutMs: 10000,
+    }, transport));
     if (row.request_id !== requestId || row.text !== text) throw new Error("Уточнение не подтверждено. Текст сохранён.");
     return row;
   } catch (error) {
@@ -30,7 +30,9 @@ export async function sendCodeAgentInput(runId: string, sessionId: string, reque
     // the same ID with a read; never resend a mutation automatically.
     if (!(error instanceof ApiError && error.status >= 400 && error.status < 500)) {
       try {
-        const result = await request<{ items: unknown[] }>(`${path}/inputs?session_id=${encodeURIComponent(sessionId)}`, { timeoutMs: 6000 });
+        const query = helpnetDevice ? new URLSearchParams({ session_id: sessionId, helpnet_device: helpnetDevice })
+          : `session_id=${encodeURIComponent(sessionId)}`;
+        const result = await request<{ items: unknown[] }>(`${path}/inputs?${query}`, { timeoutMs: 6000 }, transport);
         const row = result.items.map(parseUserInput).find(item => item.request_id === requestId && item.text === text);
         if (row) return row;
       } catch { /* Keep the original failure and the draft. */ }
@@ -46,12 +48,12 @@ export function codeAgentFaviconUrl(url: string): string {
 }
 
 /** Authenticated Runtime-owned proxy for a search-supplied answer image. */
-export function fetchCodeAgentImage(url: string, signal?: AbortSignal): Promise<Blob> {
+export function fetchCodeAgentImage(url: string, signal?: AbortSignal, transport?: ApiTransport): Promise<Blob> {
   return request<Blob>(`/api/code-agent/image?url=${encodeURIComponent(url)}`, {
     responseType: "blob",
     timeoutMs: 15_000,
     ...(signal ? { signal } : {}),
-  });
+  }, transport);
 }
 
 export type AnswerMediaItem = {
@@ -166,6 +168,7 @@ export type ReasoningEffort = "none" | "low" | "medium" | "xhigh";
  *  - "bypass"       — the local Workflow UI choice authorizes registered tool calls. */
 export type CodeAgentRunArgs = {
   message: string;
+  helpnetDevice?: string;
   projectRoot: string;
   model?: string;
   numCtx?: number;
@@ -396,6 +399,7 @@ export type StreamHandlers = {
 export type StreamCodeAgentArgs = CodeAgentRunArgs & {
   runId?: string;
   signal?: AbortSignal;
+  transport?: ApiTransport;
 } & StreamHandlers;
 
 /** Stream the agent over SSE. Returns the final `done` event (or
@@ -403,6 +407,7 @@ export type StreamCodeAgentArgs = CodeAgentRunArgs & {
 export async function streamCodeAgent(args: StreamCodeAgentArgs): Promise<void> {
   const {
     message,
+    helpnetDevice,
     projectRoot,
     model = DEFAULT_CODE_AGENT_MODEL,
     mode = "code",
@@ -419,20 +424,22 @@ export async function streamCodeAgent(args: StreamCodeAgentArgs): Promise<void> 
     onEvent,
     onRunId,
     onError,
+    transport,
   } = args;
 
   // Only resource_id crosses the wire — never the raw File, bytes, extracted
   // text, or any filesystem path. The backend re-derives the rest from the store.
   const wireResources = (resources ?? []).map(toWireResource);
 
-  const url = `${API_BASE}/api/code-agent/stream`;
+  const url = buildApiUrl("/api/code-agent/stream", transport);
   let response: Response;
   try {
     response = await fetch(url, {
       method: "POST",
-      headers: withAuth({ "Content-Type": "application/json", Accept: "text/event-stream" }),
+      headers: withAuth({ "Content-Type": "application/json", Accept: "text/event-stream" }, transport),
       body: JSON.stringify({
         message,
+        ...(helpnetDevice ? { helpnet_device: helpnetDevice } : {}),
         project_root: projectRoot,
         model,
         mode,
@@ -462,13 +469,14 @@ export async function streamCodeAgent(args: StreamCodeAgentArgs): Promise<void> 
 
 export async function resumeCodeAgent(
   runId: string,
-  handlers: StreamHandlers & { signal?: AbortSignal },
+  handlers: StreamHandlers & { signal?: AbortSignal; helpnetDevice?: string; transport?: ApiTransport },
 ): Promise<void> {
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}/api/code-agent/runs/${encodeURIComponent(runId)}/resume`, {
+    const query = handlers.helpnetDevice ? `?helpnet_device=${encodeURIComponent(handlers.helpnetDevice)}` : "";
+    response = await fetch(buildApiUrl(`/api/code-agent/runs/${encodeURIComponent(runId)}/resume${query}`, handlers.transport), {
       method: "POST",
-      headers: withAuth({ Accept: "text/event-stream" }),
+      headers: withAuth({ Accept: "text/event-stream" }, handlers.transport),
       signal: handlers.signal,
     });
   } catch (err) {
@@ -574,12 +582,12 @@ export type CancelCodeAgentResult = {
   error?: string;
 };
 
-export async function cancelCodeAgent(runId: string): Promise<CancelCodeAgentResult> {
+export async function cancelCodeAgent(runId: string, helpnetDevice?: string, transport?: ApiTransport): Promise<CancelCodeAgentResult> {
   return request<CancelCodeAgentResult>("/api/code-agent/cancel", {
     method: "POST",
-    body: { run_id: runId },
+    body: { run_id: runId, ...(helpnetDevice ? { helpnet_device: helpnetDevice } : {}) },
     timeoutMs: 15000,
-  });
+  }, transport);
 }
 
 // ── Project system prompt CRUD ───────────────────────────────────────────

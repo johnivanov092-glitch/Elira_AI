@@ -37,11 +37,15 @@ export const API_BASE: string =
 // and no Authorization header is sent. Set VITE_ELIRA_API_TOKEN for mobile mode.
 export const API_TOKEN: string = import.meta.env.VITE_ELIRA_API_TOKEN || "";
 
+/** Immutable per-call transport; separate workspaces never change the main API. */
+export type ApiTransport = Readonly<{ baseUrl: string; token?: string }>;
+export const DEFAULT_API_TRANSPORT: ApiTransport = Object.freeze({ baseUrl: API_BASE, token: API_TOKEN });
+
 /** Attach the bearer token to a header set when one is configured. */
-export function withAuth(init?: HeadersInit): Headers {
+export function withAuth(init?: HeadersInit, transport: ApiTransport = DEFAULT_API_TRANSPORT): Headers {
   const headers = new Headers(init);
-  if (API_TOKEN && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${API_TOKEN}`);
+  if (transport.token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${transport.token}`);
   }
   return headers;
 }
@@ -76,11 +80,11 @@ export async function waitForBackend(
   return false;
 }
 
-export function buildApiUrl(path = ""): string {
-  if (!path) return API_BASE;
+export function buildApiUrl(path = "", transport: ApiTransport = DEFAULT_API_TRANSPORT): string {
+  if (!path) return transport.baseUrl;
   return path.startsWith("http://") || path.startsWith("https://")
     ? path
-    : `${API_BASE}${path}`;
+    : `${transport.baseUrl}${path}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -128,11 +132,12 @@ function isFetchBody(value: unknown): value is BodyInit {
   );
 }
 
-export async function request(path: string, options: ApiRequestOptions & { raw: true }): Promise<Response>;
-export async function request<T = unknown>(path: string, options?: ApiRequestOptions): Promise<T>;
+export async function request(path: string, options: ApiRequestOptions & { raw: true }, transport?: ApiTransport): Promise<Response>;
+export async function request<T = unknown>(path: string, options?: ApiRequestOptions, transport?: ApiTransport): Promise<T>;
 export async function request<T = unknown>(
   path: string,
   options: ApiRequestOptions = {},
+  transport: ApiTransport = DEFAULT_API_TRANSPORT,
 ): Promise<T | Response> {
   const {
     method = "GET",
@@ -144,7 +149,7 @@ export async function request<T = unknown>(
     ...rest
   } = options;
 
-  const finalHeaders = withAuth(headers);
+  const finalHeaders = withAuth(headers, transport);
   let finalBody: BodyInit | null | undefined;
 
   if (body !== undefined && body !== null) {
@@ -173,7 +178,7 @@ export async function request<T = unknown>(
 
   let response: Response;
   try {
-    response = await fetch(buildApiUrl(path), {
+    response = await fetch(buildApiUrl(path, transport), {
       method,
       headers: finalHeaders,
       body: finalBody,

@@ -16,7 +16,12 @@ tauri-plugin-dialog = "2"
 # Living Persona step C — desktop OS notifications for scheduled proactivity.
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2.5.4"
+tauri-plugin-single-instance = "=2.5.5"
 # Desktop companion: global hotkey for "explain the screen" and the capture of that window.
 tauri-plugin-global-shortcut = "2"
 xcap = "0.9"
 base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+# Per-window taskbar identity keeps Helpnet separate from Elira's process icon.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Registry", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }

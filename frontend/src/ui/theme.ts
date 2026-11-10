@@ -22,8 +22,12 @@ function isTheme(v: string | null): v is Theme {
 }
 
 export function getTheme(): Theme {
-  const stored = localStorage.getItem(KEY);
-  return isTheme(stored) ? stored : "dark";
+  try {
+    const stored = localStorage.getItem(KEY);
+    return isTheme(stored) ? stored : "dark";
+  } catch {
+    return "dark";
+  }
 }
 
 export function applyTheme(t: Theme): void {
@@ -31,11 +35,22 @@ export function applyTheme(t: Theme): void {
 }
 
 export function setTheme(t: Theme): void {
-  localStorage.setItem(KEY, t);
+  try { localStorage.setItem(KEY, t); } catch { /* Keep this window usable when storage is unavailable. */ }
   applyTheme(t);
 }
+
+let listening = false;
 
 /** Apply the persisted theme on startup (dark by default). */
 export function initTheme(): void {
   applyTheme(getTheme());
+  if (listening) return;
+  listening = true;
+  window.addEventListener("storage", (event) => {
+    if (event.key !== KEY && event.key !== null) return;
+    try {
+      if (event.storageArea !== null && event.storageArea !== localStorage) return;
+    } catch { return; }
+    applyTheme(isTheme(event.newValue) ? event.newValue : "dark");
+  });
 }

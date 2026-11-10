@@ -13,10 +13,12 @@ It only observes tool results; it never executes tools or blocks a call.
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from typing import Any, Callable
 
 from app.application.context.compaction import RUNTIME_BLOCK_KEY
+from app.application.code_agent.read_file_pages import validated_read_page
 
 WORKING_SET_ID = "file-working-set"
 _MAX_LISTED = 30
@@ -40,13 +42,17 @@ class FileWorkingSet:
         self.files: dict[str, dict[str, Any]] = {}
         # (absolute path, offset, limit) -> (sha256, step, tool message)
         self.reads: dict[tuple[str, int, int], tuple[str, int, dict[str, Any]]] = {}
+        # Only spans actually delivered in a complete model tool message. A
+        # requested line window is not evidence that its omitted middle was read.
+        self.pages: dict[str, list[dict[str, Any]]] = {}
 
     def _absolute(self, raw: Any) -> Path | None:
         text = str(raw or "").strip()
         if not text:
             return None
         path = Path(text)
-        return (path if path.is_absolute() else self.base / path).resolve()
+        resolved = (path if path.is_absolute() else self.base / path).resolve()
+        return Path(os.path.normcase(str(resolved)))
 
     @staticmethod
     def _range(args: dict[str, Any]) -> tuple[int, int]:
@@ -55,13 +61,42 @@ class FileWorkingSet:
         except (TypeError, ValueError):
             return 0, 2000
 
+    def read_identity(self, args: dict[str, Any]) -> str:
+        path = self._absolute(args.get("path"))
+        return str(path) if path is not None else ""
+
+    def _live_pages(self, key: str, page: dict[str, Any], messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        rows = [row for row in self.pages.get(key, [])
+                if row["sha256"] == page["sha256"]
+                and any(item is row["message"] for item in messages)
+                and row["message"].get("content") == row["content"]]
+        self.pages[key] = rows  # release obsolete message bodies after compaction
+        return rows
+
     def unchanged_read(self, *, name: str, args: dict[str, Any], ok: bool, text: str,
-                       messages: list[dict[str, Any]]) -> str:
+                       messages: list[dict[str, Any]], page: Any = None) -> str:
         """Short answer for a repeated read whose earlier result is still in context."""
-        if name != "read_file" or not ok or text.startswith("["):
+        if name != "read_file" or not ok:
             return ""
         path = self._absolute(args.get("path"))
         if path is None:
+            return ""
+        delivered = validated_read_page(page)
+        if delivered is not None:
+            rows = sorted(self._live_pages(str(path), delivered, messages), key=lambda row: row["start"])
+            position, step = delivered["start"], None
+            for row in rows:
+                if row["start"] <= position <= row["end"]:
+                    position = max(position, row["end"])
+                    step = row["step"] if step is None else min(step, row["step"])
+            if step is None or position < delivered["end"]:
+                return ""
+            following = (f'Продолжение того же файла: cursor="v1:{delivered["sha256"]}:{position}".'
+                         if position < delivered["total_chars"] else "Достигнут конец файла (EOF).")
+            return (f"[read_file: файл {args.get('path')} не менялся с шага {step}; "
+                    f"фрагмент {delivered['start']}:{delivered['end']} уже есть выше. "
+                    f"Перечитывать не нужно. {following}]")
+        if text.startswith("["):
             return ""
         key = (str(path), *self._range(args))
         previous = self.reads.get(key)
@@ -74,7 +109,7 @@ class FileWorkingSet:
                 "Перечитывать не нужно.]")
 
     def record(self, *, name: str, args: dict[str, Any], ok: bool, text: str, step: int,
-               message: dict[str, Any]) -> None:
+               message: dict[str, Any], page: Any = None) -> None:
         """Remember a successful read or change; ``message`` is the tool message sent."""
         if not ok or name not in {"read_file", "write_file", "edit_file"}:
             return
@@ -86,6 +121,17 @@ class FileWorkingSet:
                                            "text_ok": True, "step": step})
         entry["step"] = step
         if name == "read_file":
+            delivered = validated_read_page(page)
+            if delivered is not None:
+                # Never cache a range if a later projection removed part of it.
+                content = message.get("content")
+                if not isinstance(content, str) or text not in content:
+                    return
+                previous = [row for row in self.pages.get(key, []) if row["sha256"] == delivered["sha256"]]
+                previous.append({**delivered, "step": step, "message": message, "content": content})
+                self.pages[key] = previous
+                entry["page"] = delivered
+                return
             plain = not text.startswith("[")
             entry["text_ok"] = entry["text_ok"] and plain
             digest = _digest(path)
@@ -93,6 +139,8 @@ class FileWorkingSet:
                 self.reads[(key, *self._range(args))] = (digest, step, message)
             return
         entry["changed"] = True
+        self.pages.pop(key, None)
+        entry.pop("page", None)
         for read_key in [read_key for read_key in self.reads if read_key[0] == key]:
             del self.reads[read_key]
 
@@ -108,6 +156,15 @@ class FileWorkingSet:
             lines.append("Изменены в этой задаче: " + ", ".join(changed[:_MAX_LISTED]))
         if read:
             lines.append("Прочитаны: " + ", ".join(read[:_MAX_LISTED]))
+        for _key, entry in ordered[:_MAX_LISTED]:
+            page = entry.get("page")
+            if page is not None:
+                next_cursor = page.get("next_cursor")
+                continuation = f'cursor="{next_cursor}"' if next_cursor else "EOF этой страницы"
+                lines.append(f"{entry['display']}: история чтения — последняя переданная часть {page['start']}:{page['end']} "
+                             f"из {page['total_chars']} символов, sha256={page['sha256']}; {continuation}. "
+                             "Это исторический прогресс, не наличие полного текста в текущем контексте. "
+                             "Недостающие части получи повторно; read_file без cursor начинает файл заново.")
         budget = num_ctx // 4 if num_ctx >= _MIN_CONTEXT_FOR_TEXT else 0
         attached = 0
         for key, entry in ordered:
@@ -128,8 +185,8 @@ class FileWorkingSet:
             budget -= len(text)
             attached += 1
         if attached:
-            lines.append("Тексты выше актуальны на момент сжатия: читать эти файлы заново не нужно, "
-                         "более поздние правки — ниже в истории.")
+            lines.append("Фрагменты выше актуальны на момент сжатия; это не подтверждение чтения всего файла. "
+                         "Недостающие части — через read_file; более поздние правки — ниже в истории.")
         return "\n".join(lines)
 
     def restore(self, messages: list[dict[str, Any]], *, compacted: bool, num_ctx: int,

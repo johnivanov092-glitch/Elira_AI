@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunSnapshot } from "../workspace/backgroundRuns";
 import type { AgentTurnData, Turn } from "../workspace/types";
-import { THREAD_LIMIT, deriveState, speakingMs, stepNote, threadOf } from "./companionState";
+import { THREAD_LIMIT, deriveState, noticeFor, runBusy, speakingMs, stepNote, threadOf } from "./companionState";
 
 const agent = (id: string, patch: Partial<AgentTurnData> = {}): AgentTurnData => ({
   kind: "agent", id, toolCalls: [], text: "", running: false, ...patch,
@@ -72,5 +72,18 @@ describe("companion state", () => {
   it("caps the typing time of long answers", () => {
     expect(speakingMs("коротко")).toBeLessThan(1000);
     expect(speakingMs("x".repeat(5000))).toBe(6000);
+  });
+
+  it("keeps cleanup ownership visible after the display stream stops", () => {
+    const stopping = { ...snapshot([agent("a", { runControlState: "stopping" })]), runControlState: "stopping" as const };
+    expect(runBusy(stopping)).toBe(true);
+    expect(deriveState({ ...base, snapshot: stopping })).toBe("thinking");
+    expect(noticeFor(agent("a", { runControlState: "stopping" }))).toBe("Останавливаю…");
+    const failed = { ...stopping, runControlState: "cancel_failed" as const, cancelError: "process 7312 is still alive" };
+    expect(runBusy(failed)).toBe(true);
+    expect(noticeFor(agent("a", { runControlState: "cancel_failed", cancelError: failed.cancelError })))
+      .toContain("Остановка не подтверждена: process 7312 is still alive");
+    expect(noticeFor(agent("a", { runControlState: "stopped" }))).toBe("Остановлено.");
+    expect(runBusy({ ...failed, runControlState: "stopped", cancelError: null })).toBe(false);
   });
 });

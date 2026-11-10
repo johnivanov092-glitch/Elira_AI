@@ -5,6 +5,7 @@ import { DownloadLink } from "../components/DownloadLink";
 import { AnswerMediaGallery } from "./AnswerMediaGallery";
 import { ToolActivity } from "./ToolCallGroup";
 import type { AnswerMediaItem, SourceCitation, CompletionStatus, CriterionState } from "../api/codeAgent";
+import type { ApiTransport } from "../api/client";
 import type { AgentTurnData } from "./types";
 import { deriveArtifacts } from "./artifacts";
 import { getAutoSpeak, speak, stop as stopSpeech } from "./voice";
@@ -33,13 +34,13 @@ function splitAnswerIntro(text: string): [string, string] {
   return [blocks.slice(0, introBlocks).join("\n\n"), blocks.slice(introBlocks).join("\n\n")];
 }
 
-function AnswerWithMedia({ text, media, citations }: { text: string; media: AnswerMediaItem[]; citations?: SourceCitation[] }) {
+function AnswerWithMedia({ text, media, citations, apiTransport }: { text: string; media: AnswerMediaItem[]; citations?: SourceCitation[]; apiTransport?: ApiTransport }) {
   const [intro, details] = splitAnswerIntro(text);
   return (
     <>
-      <MarkdownRenderer content={intro} citations={citations} />
-      <AnswerMediaGallery media={media} />
-      {details && <MarkdownRenderer content={details} citations={citations} />}
+      <MarkdownRenderer content={intro} citations={citations} apiTransport={apiTransport} />
+      <AnswerMediaGallery media={media} apiTransport={apiTransport} />
+      {details && <MarkdownRenderer content={details} citations={citations} apiTransport={apiTransport} />}
     </>
   );
 }
@@ -47,8 +48,9 @@ function AnswerWithMedia({ text, media, citations }: { text: string; media: Answ
 // Memoized (FIX-23): a streaming delta rebuilds the turns array but keeps the
 // reference of every UNCHANGED turn, so memo skips re-rendering all the finished
 // turns on each token (callbacks from useAgentRun are stable useCallbacks).
-export const AgentTurnView = memo(function AgentTurnView({ turn, onResume }: { turn: AgentTurnData; onResume?: (turnId: string, runId: string) => void }) {
-  const visibleText = turn.answerState === "draft" ? "" : turn.text;
+export const AgentTurnView = memo(function AgentTurnView({ turn, onResume, apiTransport, showStreamingDraft = false }: { turn: AgentTurnData; onResume?: (turnId: string, runId: string) => void; apiTransport?: ApiTransport; showStreamingDraft?: boolean }) {
+  const liveDraft = showStreamingDraft && turn.running && turn.answerState === "draft";
+  const visibleText = turn.answerState === "draft" && !liveDraft ? "" : turn.text;
   const idle = turn.running && !visibleText && !turn.reasoning && !turn.brainPhase && turn.toolCalls.length === 0 && !turn.activeTool;
   const sourceDetails: SourceCitation[] = [...(turn.citations ?? [])];
   const listed = new Set(sourceDetails.map(item => item.source_id));
@@ -72,7 +74,7 @@ export const AgentTurnView = memo(function AgentTurnView({ turn, onResume }: { t
       void onSpeak();
     }
     wasRunning.current = turn.running;
-  }, [turn.running, turn.text, turn.answerState, turn.stopReason, turn.error]);
+  }, [turn.running, turn.text, turn.answerState, turn.stopReason, turn.error, apiTransport]);
 
   async function onSpeak() {
     if (speaking) { stopSpeech(); setSpeaking(false); return; }
@@ -80,7 +82,7 @@ export const AgentTurnView = memo(function AgentTurnView({ turn, onResume }: { t
     if (!turn.text) return;
     setSpeaking(true);
     try {
-      await speak(turn.text);
+      await speak(turn.text, apiTransport);
     } finally {
       setSpeaking(false);
     }
@@ -117,9 +119,10 @@ export const AgentTurnView = memo(function AgentTurnView({ turn, onResume }: { t
 
       {visibleText && (
         <div className="text-[13.8px] leading-relaxed">
+          {liveDraft && <div className="mb-1 text-[11px] text-mut">Ответ формируется…</div>}
           {turn.media?.length
-            ? <AnswerWithMedia text={turn.text} media={turn.media} citations={turn.answerState === "draft" ? undefined : turn.citations} />
-            : <MarkdownRenderer content={turn.text} citations={turn.answerState === "draft" ? undefined : turn.citations} />}
+            ? <AnswerWithMedia text={turn.text} media={turn.media} citations={turn.answerState === "draft" ? undefined : turn.citations} apiTransport={apiTransport} />
+            : <MarkdownRenderer content={turn.text} citations={turn.answerState === "draft" ? undefined : turn.citations} apiTransport={apiTransport} />}
         </div>
       )}
 
@@ -138,7 +141,7 @@ export const AgentTurnView = memo(function AgentTurnView({ turn, onResume }: { t
         </details>
       )}
 
-      {!turn.text && turn.media && turn.media.length > 0 && <AnswerMediaGallery media={turn.media} />}
+      {!turn.text && turn.media && turn.media.length > 0 && <AnswerMediaGallery media={turn.media} apiTransport={apiTransport} />}
 
       {/* John 2026-10-13: a degraded status is for the log (task ledger), not the chat.
           John 2026-10-14: so are pages that did not open (they stay in the run's sources). */}
@@ -166,6 +169,7 @@ export const AgentTurnView = memo(function AgentTurnView({ turn, onResume }: { t
               data-download-chip={download.key}
               url={download.url}
               name={download.name}
+              transport={apiTransport}
               title={`Скачать ${download.name}`}
               aria-label={`Скачать ${download.name}`}
               className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-acl bg-card px-2.5 py-1.5 text-[11px] font-medium text-ac transition-colors hover:bg-acs"

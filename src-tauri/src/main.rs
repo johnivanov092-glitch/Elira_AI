@@ -6,10 +6,111 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
 mod companion;
+mod activation;
 
 struct BackendState {
     child: Mutex<Option<Child>>,
 }
+
+/// Only the main shell opens this bundled workspace; its data stays with the
+/// private loopback Helpnet operator, independently of the project backend.
+#[tauri::command]
+async fn open_helpnet_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Helpnet can only be opened from the main window".to_string());
+    }
+    show_helpnet_window(&app)
+}
+
+fn show_helpnet_window(app: &tauri::AppHandle) -> Result<(), String> {
+    let theme = app.get_webview_window("main")
+        .ok_or("Main window is unavailable")?
+        .theme().map_err(|error| error.to_string())?;
+    let helpnet = match app.get_webview_window("helpnet") {
+        Some(existing) => existing,
+        None => match tauri::WebviewWindowBuilder::new(
+            app, "helpnet", tauri::WebviewUrl::App("index.html?view=helpnet".into()),
+        )
+            .title("Helpnet")
+            .inner_size(1280.0, 900.0)
+            .min_inner_size(900.0, 600.0)
+            .theme(Some(theme))
+            .icon(tauri::include_image!("icons/helpnet.png"))
+            .map_err(|error| error.to_string())?
+            .visible(false)
+            .drag_and_drop(false)
+            .build()
+        {
+            Ok(created) => created,
+            // Two quick clicks may race; both still select the same label.
+            Err(error) => app.get_webview_window("helpnet").ok_or_else(|| error.to_string())?,
+        },
+    };
+    configure_helpnet_taskbar(&helpnet)?;
+    companion::ensure_helpnet_tray(app).map_err(|error| error.to_string())?;
+    companion::restore_window(&helpnet).map_err(|error| error.to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn shell_string(value: &str) -> windows::core::Result<windows::Win32::System::Com::StructuredStorage::PROPVARIANT> {
+    use windows::Win32::System::Com::StructuredStorage::{PropVariantChangeType, PROPVARIANT, PROPVAR_CHANGE_FLAGS};
+    use windows::Win32::System::Variant::VT_LPWSTR;
+    let source = PROPVARIANT::from(value);
+    let mut converted = PROPVARIANT::default();
+    // Window properties require a wide string; the wrapper owns/frees this allocation.
+    unsafe { PropVariantChangeType(&mut converted, &source, PROPVAR_CHANGE_FLAGS(0), VT_LPWSTR)?; }
+    Ok(converted)
+}
+
+#[cfg(target_os = "windows")]
+fn configure_helpnet_taskbar(window: &tauri::WebviewWindow) -> Result<(), String> {
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::Storage::EnhancedStorage::{
+        PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand, PKEY_AppUserModel_RelaunchDisplayNameResource,
+        PKEY_AppUserModel_RelaunchIconResource,
+    };
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+    struct ComGuard(bool);
+    impl Drop for ComGuard { fn drop(&mut self) { if self.0 { unsafe { CoUninitialize(); } } } }
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if initialized.is_err() && initialized != RPC_E_CHANGED_MODE {
+        return Err(format!("Helpnet taskbar COM initialization failed: {initialized:?}"));
+    }
+    let _com = ComGuard(initialized.is_ok());
+    let root = find_project_root().ok_or("Helpnet taskbar resource root is unavailable")?;
+    let icon = root.join("src-tauri/icons/helpnet.ico");
+    if !icon.is_file() { return Err("Helpnet taskbar icon resource is missing".into()); }
+    let app_id = format!("{}.Helpnet", window.app_handle().config().identifier);
+    let resource = format!("{},0", icon.display());
+    let launcher = activation::registered_path("Platform")?.join("Elira.bat");
+    activation::plain_path(&launcher)?;
+    if !launcher.is_file() { return Err("Canonical Elira launcher is unavailable".into()); }
+    let command_interpreter = std::env::var_os("ComSpec").map(std::path::PathBuf::from)
+        .ok_or("Windows command interpreter is unavailable")?;
+    activation::plain_path(&command_interpreter)?;
+    if !command_interpreter.is_file() { return Err("Windows command interpreter is missing".into()); }
+    let relaunch = format!("\"{}\" /d /s /c \"\"{}\" --helpnet\"", command_interpreter.display(), launcher.display());
+    let properties = [
+        (PKEY_AppUserModel_ID, app_id.as_str()),
+        (PKEY_AppUserModel_RelaunchIconResource, resource.as_str()),
+        (PKEY_AppUserModel_RelaunchCommand, relaunch.as_str()),
+        (PKEY_AppUserModel_RelaunchDisplayNameResource, "Helpnet"),
+    ];
+    let hwnd = window.hwnd().map_err(|error| error.to_string())?;
+    // Only Shell metadata is changed here; window creation/visibility stays in Tauri.
+    let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd) }
+        .map_err(|error| format!("Helpnet taskbar property store: {error}"))?;
+    for (key, value) in properties {
+        let value = shell_string(value).map_err(|error| error.to_string())?;
+        unsafe { store.SetValue(&key, &value) }
+            .map_err(|error| format!("Helpnet taskbar property: {error}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn configure_helpnet_taskbar(_window: &tauri::WebviewWindow) -> Result<(), String> { Ok(()) }
 
 fn foundation_managed() -> bool {
     std::env::var("ELIRA_FOUNDATION_MANAGED").as_deref() == Ok("1")
@@ -351,8 +452,22 @@ fn run_elevated_command(
 }
 
 fn main() {
+    let arguments: Vec<String> = std::env::args().collect();
+    match activation::parse(&arguments) {
+        Ok(Some(_)) => {
+            if let Err(error) = activation::run_activation_only() {
+                eprintln!("[Elira] Activation probe failed: {error}");
+                std::process::exit(2);
+            }
+            return;
+        }
+        Err(error) => { eprintln!("[Elira] {error}"); std::process::exit(2); }
+        Ok(None) => {}
+    }
     configure_webview_data_dir();
     tauri::Builder::default()
+        // A secondary instance must never reach backend or companion setup.
+        .plugin(activation::plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
@@ -365,6 +480,7 @@ fn main() {
             start_backend,
             stop_backend,
             backend_status,
+            open_helpnet_window,
             run_elevated_command,
             companion::companion_capture,
             companion::companion_set_regions,
@@ -397,6 +513,19 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(window.label(), "main" | "helpnet")
+                && matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(false))
+                && window.is_minimized().unwrap_or(false)
+                && window.app_handle().tray_by_id(if window.label() == "helpnet" { "helpnet" } else { "elira" }).is_some()
+            {
+                // Minimize changes visibility only; backend/chat/run lifetime is untouched.
+                if let Err(error) = window.hide() {
+                    eprintln!("[Elira] Could not hide minimized window: {error}");
+                } else if let Err(error) = window.set_skip_taskbar(true) {
+                    eprintln!("[Elira] Could not hide the taskbar button: {error}");
+                }
+                return;
+            }
             // Only the main window owns the application lifetime; the companion just hides.
             if window.label() != "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -433,4 +562,29 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod native_brand_tests {
+    #[test]
+    fn embedded_brand_images_keep_alpha_and_are_distinct() {
+        let spark = tauri::include_image!("icons/elira.png");
+        let helpnet = tauri::include_image!("icons/helpnet.png");
+        for image in [&spark, &helpnet] {
+            assert_eq!((image.width(), image.height()), (256, 256));
+            assert_eq!(image.rgba()[3], 0, "The icon corner must remain transparent");
+            assert!(image.rgba()[((128 * 256 + 128) * 4 + 3) as usize] > 0);
+        }
+        assert_ne!(spark.rgba(), helpnet.rgba());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn shell_metadata_round_trips_unicode_wide_strings() {
+        let input = r"C:\Папка\Helpnet.ico,0";
+        let value = super::shell_string(input).unwrap();
+        assert_eq!(value.vt(), windows::Win32::System::Variant::VT_LPWSTR);
+        let decoded = windows::core::BSTR::try_from(&value).unwrap();
+        assert_eq!(decoded.to_string(), input);
+    }
 }

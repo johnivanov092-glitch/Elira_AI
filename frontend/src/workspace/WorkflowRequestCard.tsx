@@ -21,11 +21,13 @@ import {
 } from "../api/workflows";
 import { cn } from "../ui/cn";
 import { useWorkflowRequestEvents } from "./useWorkflowRequestEvents";
+import type { ApiTransport } from "../api/client";
 
 type RequestValues = Record<string, unknown>;
 type WorkflowFormValue = string | number | boolean;
 
 type WorkflowRequestCardProps = {
+  transport?: ApiTransport;
   request: WorkflowRequest;
   onResolve: (
     requestId: string,
@@ -102,6 +104,7 @@ export function WorkflowRequestCard({
   request,
   onResolve,
   onElevation,
+  transport,
 }: WorkflowRequestCardProps) {
   const [values, setValues] = useState<Record<string, WorkflowFormValue>>(
     () => initialValues(request),
@@ -131,7 +134,7 @@ export function WorkflowRequestCard({
     setSecretRef(existingSecretRef(request));
     setSecretKind(requestedSecretKind(request));
     let disposed = false;
-    void getPortableVaultStatus().then(
+    void getPortableVaultStatus(transport).then(
       (status) => {
         if (!disposed) {
           setVaultStatus(status);
@@ -145,7 +148,7 @@ export function WorkflowRequestCard({
       },
     );
     return () => { disposed = true; };
-  }, [request.kind, request.request_id]);
+  }, [request.kind, request.request_id, transport]);
 
   const submit = async (
     action: WorkflowRequestAction,
@@ -196,7 +199,7 @@ export function WorkflowRequestCard({
     setBusy(true);
     setError("");
     try {
-      const status = await createPortableVault(vaultCredential);
+      const status = await createPortableVault(vaultCredential, transport);
       setVaultStatus(status);
       setRecoveryKey(status.recovery_key ?? "");
       setVaultCredential("");
@@ -213,7 +216,7 @@ export function WorkflowRequestCard({
     setBusy(true);
     setError("");
     try {
-      const status = await unlockPortableVault(vaultCredential, vaultUnlockMethod);
+      const status = await unlockPortableVault(vaultCredential, vaultUnlockMethod, transport);
       setVaultStatus(status);
       setVaultCredential("");
     } catch (cause) {
@@ -233,7 +236,7 @@ export function WorkflowRequestCard({
         value: secretValue,
         assetId: requestedSecretAssetId(request) || undefined,
         lifecycle: "persistent",
-      });
+      }, transport);
       setSecretValue("");
       setSecretRef(stored.secret_ref);
       await onResolve(request.request_id, "accept", { secret_ref: stored.secret_ref });
@@ -541,7 +544,13 @@ export function WorkflowRequestCard({
 }
 
 
-export function WorkflowRequestTray({ connected }: { connected: boolean }) {
+export function WorkflowRequestTray({ connected, runPrefix, helpnetDevice, codeAgentRunId, transport }: {
+  connected: boolean;
+  runPrefix?: string;
+  helpnetDevice?: string;
+  codeAgentRunId?: string;
+  transport?: ApiTransport;
+}) {
   const [requests, setRequests] = useState<WorkflowRequest[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -549,17 +558,17 @@ export function WorkflowRequestTray({ connected }: { connected: boolean }) {
   const refresh = useCallback(async () => {
     if (!connected) return;
     try {
-      const pending = await listPendingWorkflowRequests();
+      const pending = await listPendingWorkflowRequests({ helpnetDevice, codeAgentRunId }, transport);
       setRequests(pending);
       setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Не удалось загрузить запросы workflow.");
     }
-  }, [connected]);
+  }, [connected, helpnetDevice, codeAgentRunId, transport]);
   useEffect(() => {
-    if (!connected) setRequests([]);
-  }, [connected]);
-  const { streamError, retryStream } = useWorkflowRequestEvents(connected, refresh);
+    setRequests([]);
+  }, [connected, helpnetDevice, codeAgentRunId, transport]);
+  const { streamError, retryStream } = useWorkflowRequestEvents(connected, refresh, transport);
 
   const resolve = async (
     requestId: string,
@@ -568,7 +577,7 @@ export function WorkflowRequestTray({ connected }: { connected: boolean }) {
   ) => {
     setLoading(true);
     try {
-      await resolveWorkflowRequest(requestId, action, values);
+      await resolveWorkflowRequest(requestId, action, values, { helpnetDevice, codeAgentRunId }, transport);
       setRequests((current) => current.filter((item) => item.request_id !== requestId));
       setError("");
     } finally {
@@ -577,7 +586,10 @@ export function WorkflowRequestTray({ connected }: { connected: boolean }) {
   };
 
   const visibleError = error || streamError;
-  if (requests.length === 0 && !visibleError) return null;
+  const visibleRequests = runPrefix && !helpnetDevice
+    ? requests.filter(item => item.run_id === runPrefix || item.run_id.startsWith(runPrefix + "-a"))
+    : requests;
+  if (visibleRequests.length === 0 && !visibleError) return null;
   return (
     <div className="border-t border-line bg-bg px-4 py-3">
       <div className="mx-auto flex max-w-[760px] flex-col gap-2">
@@ -585,10 +597,11 @@ export function WorkflowRequestTray({ connected }: { connected: boolean }) {
           Workflow ожидает вас
           {loading && <Loader2 size={12} className="animate-spin" />}
         </div>
-        {requests.map((item) => (
+        {visibleRequests.map((item) => (
           <WorkflowRequestCard
             key={item.request_id}
             request={item}
+            transport={transport}
             onResolve={resolve}
             onElevation={runNativeElevation}
           />

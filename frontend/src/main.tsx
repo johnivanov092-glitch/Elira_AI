@@ -7,8 +7,15 @@ import "./theme.css";
 import "./styles.css";
 import "./styles/markdown.css";
 import { initTheme } from "./ui/theme";
+import helpnetLogo from "./assets/helpnet-mark.svg";
 
 initTheme();
+
+if (new URLSearchParams(window.location.search).get("view") === "helpnet") {
+  document.title = "Helpnet";
+  const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (icon) icon.href = helpnetLogo;
+}
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Root element #root not found");

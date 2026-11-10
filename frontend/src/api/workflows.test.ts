@@ -118,4 +118,25 @@ describe("workflow request API", () => {
     expect(events).toEqual(["item/request"]);
     expect(cursors).toEqual([7, 8]);
   });
+
+  it("carries the selected Helpnet PC and root on list and resolution", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ requests: [], total: 0 }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const scope = { helpnetDevice: "client-" + "a".repeat(24), codeAgentRunId: "1".repeat(32) };
+    await listPendingWorkflowRequests(scope);
+    const url = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(url.searchParams.get("helpnet_device")).toBe(scope.helpnetDevice);
+    expect(url.searchParams.get("code_agent_run_id")).toBe(scope.codeAgentRunId);
+    fetchMock.mockResolvedValueOnce(new Response("{}", {
+      status: 200, headers: { "Content-Type": "application/json" },
+    }));
+    await resolveWorkflowRequest("req-scoped", "decline", {}, scope);
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      action: "decline", values: {},
+      helpnet_device: scope.helpnetDevice, code_agent_run_id: scope.codeAgentRunId,
+    });
+  });
 });

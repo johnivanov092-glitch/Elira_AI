@@ -52,8 +52,11 @@ def _shutdown_integration_runtimes() -> None:
     """Release explicitly started child runtimes on a graceful backend stop."""
     from app.application.terminal.sessions import manager as terminal_manager
     from app.application.tool_providers import mcp_runtime
+    from app.application.it_ops import helpnet_watch, helpnet_disconnect
 
     mcp_runtime.stop_all_servers()
+    helpnet_watch.stop_worker()
+    helpnet_disconnect.stop_worker()
     terminal_manager.close_all()
 
 
@@ -85,12 +88,25 @@ def _activate_release_runtime() -> None:
     _warm_integration_runtimes()
     from app.application.drift.runtime import start_drift_scheduler
     start_drift_scheduler()
+    _resume_helpnet_watches()
+
+
+def _resume_helpnet_watches() -> None:
+    from app.application.it_ops import helpnet_watch, helpnet_disconnect
+    from app.core.data_files import data_file
+    from app.infrastructure.it_ops import support
+    if data_file("helpnet_support.sqlite3").is_file():
+        support.recover_agent_runs()
+        if support.has_active_watches():
+            helpnet_watch.start_worker()
+        helpnet_disconnect.start_worker()
 
 
 release_runtime.set_callbacks(activate=_activate_release_runtime)
 if not release_runtime.is_staging():
     app.add_event_handler("startup", _recover_background_job_runtime)
     app.add_event_handler("startup", _warm_integration_runtimes)
+    app.add_event_handler("startup", _resume_helpnet_watches)
 app.add_event_handler("shutdown", _shutdown_integration_runtimes)
 app.add_middleware(release_runtime.ReleaseDrainMiddleware)
 app.add_api_route(release_runtime.CONTROL_PATH, release_runtime.control, methods=["POST"])
