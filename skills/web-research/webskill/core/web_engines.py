@@ -22,6 +22,7 @@ ENGINE_LABELS = {
     "duckduckgo": "DuckDuckGo",
     "wikipedia": "Wikipedia",
     "ddg-news": "DuckDuckGo News",
+    "news-feed": "лента новостей",
 }
 
 KZ_LOCAL_NEWS_DOMAINS = (
@@ -220,11 +221,23 @@ def search_searxng(
                 ),
             }
         )
+    first_page = not (pageno and pageno > 1)
+    feed_rows: list[Dict[str, str]] = []
+    if categories == "news" and first_page:
+        # Feeds carry real publication dates, so a period holds even when no engine applies it.
+        from .news_feeds import search_news_feeds
+
+        feed_rows, feed_failures = search_news_feeds(query, time_range=time_range, limit=candidate_limit)
+        seen = {row["href"] for row in results}
+        fresh = [row for row in feed_rows if row["href"] not in seen]
+        results = fresh + results if "time_range" in params else results + fresh
+        if not feed_rows:
+            warnings.extend(feed_failures)
     # The news category may contain only one failing upstream. A single bounded
     # general-category attempt uses the same SearXNG instance and exact query /
     # period. Page N remains page N of the requested category, without fallback.
-    if categories == "news" and not (pageno and pageno > 1) and (
-        warnings or len(results) < min(max_results, 2)
+    if categories == "news" and first_page and (
+        len(results) < min(max_results, 2) or (warnings and not feed_rows)
     ):
         try:
             general = search_searxng(query, max_results=max_results,
@@ -237,6 +250,14 @@ def search_searxng(
                 "engine": "SearXNG general", "error": redact_text(str(exc))[:240],
             }])
         warnings = [dict(pair) for pair in dict.fromkeys(tuple(sorted(row.items())) for row in warnings)]
+    if not results and "time_range" in params and first_page:
+        # No engine reachable from the server applies a period (measured 11.11.2026): the request comes back
+        # empty. One attempt without it; these rows carry no filter_time_range, so the tool reports
+        # «фильтр периода не применён» for each of them.
+        plain = search_searxng(query, max_results=max_results, categories=categories)
+        note = {"engine": "SearXNG",
+                "error": f"no engine applied the period '{time_range}'; these results are not limited by date"}
+        return SearchResults(list(plain), engine_warnings=[*warnings, *plain.engine_warnings, note])
     if not results and warnings:
         raise SearchUnavailable("SearXNG upstream search failed: " + search_warning_text(warnings),
                                 engine_warnings=warnings)
