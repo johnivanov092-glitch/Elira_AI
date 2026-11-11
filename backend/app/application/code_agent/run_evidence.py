@@ -487,6 +487,14 @@ class RunEvidence:
         return bool(self.receipts_of_kind(EvidenceKind.MUTATION))
 
     @property
+    def changed_file_names(self) -> frozenset[str]:
+        """Names of the files this run wrote or edited with the file tools (not shell commands)."""
+        names = (re.split(r"[\\/]", receipt.target.strip())[-1]
+                 for receipt in self.receipts_of_kind(EvidenceKind.MUTATION)
+                 if receipt.tool_name in {"write_file", "edit_file"})
+        return frozenset(name for name in names if re.fullmatch(r"[\w.\-]{1,120}\.\w{1,8}", name))
+
+    @property
     def has_current_verification(self) -> bool:
         return any(
             receipt.kind is EvidenceKind.VERIFICATION

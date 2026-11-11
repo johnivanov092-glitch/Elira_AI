@@ -222,9 +222,11 @@ class AnswerAcceptance:
         checked_text, _ = reattribute_points(checked_text, run_evidence.web_page_texts,
                                              run_evidence.web_page_dates, request_text, link_carried=strict_web)
         index_cited = index_page_links(checked_text, run_evidence.web_index_pages)
+        # A line naming a file this run changed reports the run's own work: the tool call backs it, not a page.
+        own_files = run_evidence.changed_file_names
         unsupported_points = blocking_problems(point_problems(
             checked_text, run_evidence.web_page_texts, run_evidence.web_page_dates, request_text,
-            researched=run_evidence.web_researched))
+            researched=run_evidence.web_researched, own_files=own_files))
         if ((index_cited or unsupported_points) and strict_web and run_evidence.web_deep
                 and not self.web_source_correction_sent):
             reasons = []
@@ -326,11 +328,12 @@ class AnswerAcceptance:
             final_text, _ = reattribute_points(final_text, run_evidence.web_page_texts,
                                                run_evidence.web_page_dates, request_text, link_carried=strict_web)
             points = point_problems(final_text, run_evidence.web_page_texts, run_evidence.web_page_dates,
-                                    request_text, researched=run_evidence.web_researched)
+                                    request_text, researched=run_evidence.web_researched, own_files=own_files)
             unread_urls = {str(item.url) for item in run_evidence.unread_web_links(final_text)}
             # John 2026-10-11: only verified points reach the chat; the rest is removed.
             final_text, removed_points = remove_unverified_points(
-                final_text, points, unread_urls | run_evidence.web_index_pages, strict=strict_web)
+                final_text, points, unread_urls | run_evidence.web_index_pages, strict=strict_web,
+                own_files=own_files)
             unread_links_marked = strict_web and removed_points > 0
             if removed_points:
                 logger.info("run %s: web answer lost %d unverified points or links", run_id, removed_points)

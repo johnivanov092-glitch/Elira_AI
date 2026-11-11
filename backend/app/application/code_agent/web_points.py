@@ -8,6 +8,7 @@ a point that fails gets one correction request, then it is removed (John 2026-10
 """
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import date, timedelta
 import re
 from typing import Any, NamedTuple
@@ -123,9 +124,14 @@ def _outside_code(lines: list[str]) -> list[tuple[int, str]]:
     return result
 
 
+def names_own_file(line: str, own_files: Collection[str]) -> bool:
+    """The line names a file this run itself wrote or edited: its report of the work, not a web point."""
+    return any(re.search(r"(?<![\w.\-])" + re.escape(name) + r"(?![\w\-]|\.\w)", line) for name in own_files)
+
+
 def point_problems(answer_text: str, page_texts: dict[str, str], page_dates: dict[str, str],
                    user_request: str, today: date | None = None, *,
-                   researched: bool = False) -> list[dict[str, Any]]:
+                   researched: bool = False, own_files: Collection[str] = ()) -> list[dict[str, Any]]:
     """Points (answer lines) whose cited read page does not carry them or is out of period.
 
     A point carried by one of its pages keeps it; its other links that do not
@@ -134,6 +140,11 @@ def point_problems(answer_text: str, page_texts: dict[str, str], page_dates: dic
     page carries it (KZ run 027209f0: a made-up [5] vanished with its link);
     ``researched`` with nothing read, no page carries it (KZ run efb2e8ef: only
     home pages were opened and the answer cited [1]…[13]).
+
+    ``own_files`` — names of the files the run changed with the file tools. A
+    line that names one is the run's account of that change, backed by the tool
+    call and not by a page (practice run 2026-11-11: «добавь раздел в README и
+    проверь версию в интернете» lost the whole report of the edit).
     """
     texts = {url.rstrip("/"): text.lower().replace("ё", "е") for url, text in page_texts.items()}
     pages = list(texts.values()) or ([""] if researched else [])
@@ -145,6 +156,8 @@ def point_problems(answer_text: str, page_texts: dict[str, str], page_dates: dic
         cited = [match.group(2).rstrip("/") for match in _LINK.finditer(line)]
         shown = [url for url in dict.fromkeys(cited) if url in texts]
         prose = _prose(line)
+        if own_files and names_own_file(line, own_files):
+            continue
         if not cited and pages and _ITEM.match(line) and not _TABLE_RULE.match(line):
             checks = [_support(prose, text) for text in pages]
             if all(check.unsupported for check in checks):
@@ -387,7 +400,8 @@ def web_requested(user_request: str) -> bool:
 
 
 def remove_unverified_points(answer_text: str, problems: list[dict[str, Any]],
-                             bad_urls: set[str], *, strict: bool = True) -> tuple[str, int]:
+                             bad_urls: set[str], *, strict: bool = True,
+                             own_files: Collection[str] = ()) -> tuple[str, int]:
     """John 2026-10-11: only verified points reach the chat.
 
     A line is dropped when its point is not on its cited page or is out of the
@@ -399,6 +413,9 @@ def remove_unverified_points(answer_text: str, problems: list[dict[str, Any]],
     its own (golden chat-list-compare, 2026-10-12): no point is removed; a link
     that does not carry its point or names an unread page goes, the point stays
     as the model's own knowledge.
+
+    ``own_files`` — a line that names a file the run changed stays (it reports
+    the run's own work); an unread link in it still loses its address.
     """
     bad = {_link_key(url) for url in bad_urls}
     blocking = {problem["line"] for problem in blocking_problems(problems)}
@@ -412,7 +429,8 @@ def remove_unverified_points(answer_text: str, problems: list[dict[str, Any]],
         broken = [match for match in links
                   if _link_key(match.group(2)) in bad or _link_key(match.group(2)) in weak.get(index, ())
                   or (not strict and index in blocking)]
-        if index in drop or (strict and links and len(broken) == len(links)):
+        own = bool(own_files) and names_own_file(line, own_files)
+        if not own and (index in drop or (strict and links and len(broken) == len(links))):
             removed += 1
             continue
         for match in broken:

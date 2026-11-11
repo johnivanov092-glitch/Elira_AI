@@ -296,3 +296,91 @@ def test_a_site_name_in_brackets_is_not_a_link_and_a_carried_point_gets_the_real
     loose, moved = reattribute_points(dropped, TEXTS, DATES, "Новости Казахстана", TODAY, link_carried=True)
     assert moved == 1 and loose.split("\n")[0].endswith(f"транзит [zakon.kz]({ROYAL})")
     assert reattribute_points(dropped, TEXTS, DATES, "Новости Казахстана", TODAY) == (dropped, 0)  # not plain
+
+
+PYPI = "https://pypi.org/pypi/pytest/json"
+MIXED_REQUEST = "Добавь в README раздел «Требования» и проверь в интернете последнюю версию pytest"
+MIXED_ANSWER = ("- README.md: добавлен раздел «Требования» с версиями Python и pytest\n"
+                f"- Последняя версия pytest — 9.2.0 [PyPI]({PYPI})\n"
+                f"- В README.md записана версия pytest 9.2.0 [PyPI]({PYPI})\n"
+                f"- Король Филипп и королева Матильда прилетели в Астану, Токаев встретил их в аэропорту [zakon]({ROYAL})")
+
+
+def test_a_line_about_a_file_the_run_changed_is_its_report_not_a_web_point():
+    # Practice run 2026-11-11: the task was an edit plus a web lookup; the strict check removed the whole
+    # account of the edit and the chat got one line about a read page.
+    assert [problem["line"] for problem in point_problems(MIXED_ANSWER, TEXTS, DATES, MIXED_REQUEST, TODAY)] == [0]
+    problems = point_problems(MIXED_ANSWER, TEXTS, DATES, MIXED_REQUEST, TODAY, own_files={"README.md"})
+    assert problems == []
+    cleaned, removed = remove_unverified_points(MIXED_ANSWER, problems, {PYPI}, own_files={"README.md"})
+    lines = cleaned.split("\n")
+    assert lines[0] == "- README.md: добавлен раздел «Требования» с версиями Python и pytest"
+    assert lines[1] == "- В README.md записана версия pytest 9.2.0"      # the report stays, the unread link goes
+    assert "Последняя версия pytest" not in cleaned and PYPI not in cleaned  # a web point with an unread link: as before
+    assert lines[2].endswith(f"[zakon]({ROYAL})") and removed == 2
+    # without the run's own files nothing changes: both lines about the edit go
+    plain, _ = remove_unverified_points(MIXED_ANSWER, point_problems(MIXED_ANSWER, TEXTS, DATES, MIXED_REQUEST, TODAY), {PYPI})
+    assert "README.md" not in plain and ROYAL in plain
+
+
+def test_only_the_exact_name_of_a_changed_file_marks_a_line_as_the_runs_report():
+    from app.application.code_agent.web_points import names_own_file
+    own = {"README.md", "pricing.py"}
+    assert names_own_file("- В `shop/pricing.py` добавлена функция", own)
+    assert names_own_file("Обновила README.md.", own)
+    assert not names_own_file("- MYREADME.md и README.md.bak не трогала", own)
+    assert not names_own_file("- test_pricing.py проходит", own)
+    assert not names_own_file("- Вышла версия 9.2.0", own)
+
+
+def test_only_files_changed_with_the_file_tools_count_as_the_runs_own():
+    evidence = RunEvidence()
+    for tool, arguments, output in (
+            ("edit_file", {"path": "README.md"}, {"ok": True, "touched_path": "C:/Work/Test Project/README.md"}),
+            ("write_file", {"path": "shop\\pricing.py"}, {"ok": True}),
+            ("write_file", {"path": "notes"}, {"ok": True}),                       # no extension: any line could name it
+            ("run_bash", {"command": "pytest -q tests/test_orders.py"}, {"ok": True})):  # a command is not a file
+        evidence.record_tool_result(tool_name=tool, arguments=arguments, execution_status="ok", output=output,
+                                    text_result="", state_changed=True)
+    evidence.record_tool_result(tool_name="edit_file", arguments={"path": "storage.py"}, execution_status="ok",
+                                output={"ok": True}, text_result="", state_changed=False)   # nothing changed
+    assert evidence.changed_file_names == {"README.md", "pricing.py"}
+
+
+def test_the_report_of_an_edit_survives_the_strict_web_check_of_a_mixed_task():
+    evidence = RunEvidence()
+    evidence.record_tool_result(
+        tool_name="web_fetch", arguments={"urls": ["S1"], "mode": "quick"}, execution_status="ok",
+        output=evidence_output(ROYAL), text_result="", state_changed=False)
+    evidence.record_tool_result(
+        tool_name="edit_file", arguments={"path": "README.md"}, execution_status="ok",
+        output={"ok": True, "touched_path": "README.md"}, text_result="", state_changed=True)
+    answer = ("- README.md: добавлен раздел «Требования» с версиями Python и pytest\n"
+              "- Тесты проекта проходят, 77 штук\n"
+              "- Король Филипп и королева Матильда прилетели в Астану, Токаев встретил их в аэропорту [1]")
+    decision = AnswerAcceptance().evaluate(
+        final_text=answer, raw_user_message=MIXED_REQUEST,
+        pending_redirected_jobs=(), active_capability_groups=set(), task_outcome=TaskOutcome(),
+        run_evidence=evidence, code_input_epoch=0, quote_word_limit=None, step=6, run_id="mixed-task")
+    assert decision.action == "accept"
+    assert "- README.md: добавлен раздел «Требования»" in decision.text and ROYAL in decision.text
+    assert "77 штук" not in decision.text      # a point no page and no changed file stands behind still goes
+
+
+def test_web_state_of_a_run_is_hidden_from_the_projects_git(tmp_path):
+    import shutil
+    import subprocess
+    from app.application.code_agent.tools import _web
+    _web._keep_state_out_of_git(tmp_path)
+    marker = tmp_path / ".web-research" / ".gitignore"
+    assert marker.read_bytes() == b"*\n"
+    if shutil.which("git"):
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+        (tmp_path / ".web-research" / "scope").mkdir()
+        (tmp_path / ".web-research" / "scope" / "research.json").write_text("{}", encoding="utf-8")
+        status = subprocess.run(["git", "-C", str(tmp_path), "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, check=True).stdout
+        assert status == b""
+    marker.write_bytes(b"*\n# kept\n")
+    _web._keep_state_out_of_git(tmp_path)
+    assert marker.read_bytes() == b"*\n# kept\n"      # an existing file is left as it is

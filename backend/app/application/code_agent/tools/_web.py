@@ -62,6 +62,7 @@ def _call(project_root: Path, action: str, options: list[str]) -> dict[str, Any]
     lookup = _reference_lookup(script)
     time_budget = {"ok": False, "error": "web_time_budget", "text": _TIME_BUDGET + (_REFERENCE_NOTE if lookup else ""),
                    "web_research": {"stopped": True}}
+    _keep_state_out_of_git(project_root)
     command = [_skill_python(root), str(script), "--state-dir",
                str(_state_dir(project_root)), "--research", "--native",
                *([_LOOKUP_FLAG, str(lookup)] if lookup else []),
@@ -141,6 +142,21 @@ def _state_dir(project_root: Path) -> Path:
     run_id = get_current_run_id()
     scope = hashlib.sha256((run_id or str(project_root.resolve())).encode()).hexdigest()[:32]
     return project_root / ".web-research" / scope
+
+
+def _keep_state_out_of_git(project_root: Path) -> None:
+    """The web state of a run lives in the task folder; a repository there must not see it as its changes.
+
+    A `.gitignore` with `*` inside `.web-research` hides the folder from `git status` without touching the
+    project's own ignore file (practice run 2026-11-11: a README task left seven untracked service files).
+    """
+    marker = project_root / ".web-research" / ".gitignore"
+    try:
+        if not marker.exists():
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("*\n", encoding="utf-8", newline="\n")
+    except OSError:
+        pass  # a read-only folder: the search itself reports what it cannot write
 
 
 def _page_key(url: str) -> str:
