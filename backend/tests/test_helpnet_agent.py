@@ -224,9 +224,18 @@ def test_generic_powershell_requires_agent_permissions(devices):
     with pytest.raises(support.Rejected):
         helpnet_diagnostics.collect(DEVICE, "powershell", {"script": "hostname"})
     for args in ({"script": "hostname", "host": "PC-B"}, {"script": ""},
-                 {"script": "hostname", "timeout": True}, {"script": "hostname", "timeout": 61}):
+                 {"script": "hostname", "timeout": True}, {"script": "hostname", "timeout": 1801}):
         with pytest.raises(ValueError):
             helpnet_mcp.probe(DEVICE, "powershell", args)
+
+
+def test_one_pc_command_may_run_as_long_as_a_silent_installer(devices):
+    from app.application.tool_providers import helpnet as provider
+    limits = [next(tool for tool in helpnet_mcp.TOOLS if tool["name"] == "powershell")["inputSchema"]["properties"]["timeout"],
+              provider._SSH_SCHEMA["function"]["parameters"]["properties"]["timeout"]]
+    assert [limit["maximum"] for limit in limits] == [1800, 1800]
+    assert "local administrator" in provider._SSH_SCHEMA["function"]["description"]
+    assert "локальный администратор" in helpnet_agent.instructions(DEVICE)
 
 
 def test_inflight_ssh_result_rejects_changed_registered_identity(devices, monkeypatch):

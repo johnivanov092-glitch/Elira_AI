@@ -56,9 +56,19 @@ it("closes an unconfirmed job only after a separate confirmation", async () => {
   expect(refresh).toHaveBeenCalled();
 });
 
+it("closes a cancelled job that the PC never took", async () => {
+  await render(job({ state: "cancel_requested", error: null, expires: now + 3600, attempt: 0 }));
+  expect(container.textContent).toContain("ПК это задание так и не взял");
+  await click("Закрыть задание без результата");
+  mocks.request.mockResolvedValue(job({ state: "failed", error: "operator_closed" }));
+  await click("Подтвердить закрытие");
+  expect(mocks.request.mock.calls[0][0]).toBe("/api/helpnet/devices/client-a/maintenance/job/close");
+  expect(container.textContent).toContain("Задание закрыто оператором");
+});
+
 it("offers the close to no other job state", async () => {
   for (const state of ["planned", "queued", "running", "cancel_requested", "awaiting_receipt", "finalizing", "failed", "verified"] as const) {
-    await render(job({ id: "maintenance-" + state, state, error: null, expires: now + 3600 }));
+    await render(job({ id: "maintenance-" + state, state, error: null, expires: now + 3600, attempt: 1 }));
     expect(button("Закрыть задание без результата")).toBeUndefined();
   }
   expect(mocks.request).not.toHaveBeenCalled();

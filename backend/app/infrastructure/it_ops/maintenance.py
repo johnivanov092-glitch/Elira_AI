@@ -601,8 +601,10 @@ def cancel(device, *, expected_job_id=None):
 def close_unconfirmed(device, job_id):
     """The operator's own decision ends an attempt the client never confirmed (owner's decision 10.11.2026).
 
-    Only an unconfirmed job qualifies: its time or its lease is over, so the server grants it no further
-    execution. Closed, it stays failed: its package, its code and its pending grant never work again.
+    An unconfirmed job qualifies: its time or its lease is over, so the server grants it no further
+    execution. So does a cancelled job that the PC never took (attempt 0): until its hour ran out it blocked the
+    module key and every new package (laptop LOOOT, 11.11.2026). Closed, a job stays failed: its package, its
+    code and its pending grant never work again.
     """
     with support._connection(write=True) as conn:
         support._device(conn, device)
@@ -613,8 +615,9 @@ def close_unconfirmed(device, job_id):
             raise support.Rejected(409, "Задание ПК изменилось; закрывать нечего.")
         if job["state"] == "failed" and job["error"] == "operator_closed":
             return public_job(job)
-        if job["state"] != "unconfirmed":
-            raise support.Rejected(409, "Закрыть можно только задание без подтверждённого результата.")
+        never_taken = job["state"] == "cancel_requested" and job["attempt"] == 0
+        if job["state"] != "unconfirmed" and not never_taken:
+            raise support.Rejected(409, "Закрыть можно только задание без подтверждённого результата или отменённое задание, которое ПК не взял.")
         value = json.loads(job["plan_json"])
         if value.get("reenrollment_grant_hash"):
             conn.execute("DELETE FROM pending_enrollments WHERE device=? AND grant_hash=?",

@@ -14,13 +14,15 @@ from app.application.tool_providers.builtin import BuiltinToolProvider
 from app.infrastructure.it_ops import support
 
 
+from app.application.it_ops.helpnet_mcp import MAX_POWERSHELL_SECONDS
+
 _GLOBAL_CONTEXT_TOOLS = frozenset({"memory", "library", "recall"})
 _SSH_SCHEMA = {"type": "function", "function": {
     "name": "ssh_run_ps",
-    "description": "Run a PowerShell script on THIS registered Helpnet PC via pinned SSH. The server binds the destination and credentials; no host parameter. Returns verified hostname, output and exit code.",
+    "description": "Run a PowerShell script on THIS registered Helpnet PC via pinned SSH. The server binds the destination and credentials; no host parameter. The service account is a local administrator (on a PC connected before 11.11.2026 only after its SSH component was repaired), so the script can install software and change the system. A silent installer may need a timeout of up to 1800 seconds. Returns verified hostname, output and exit code.",
     "parameters": {"type": "object", "properties": {
         "script": {"type": "string", "minLength": 1, "maxLength": 32000},
-        "timeout": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30}},
+        "timeout": {"type": "integer", "minimum": 1, "maximum": MAX_POWERSHELL_SECONDS, "default": 30}},
         "required": ["script"], "additionalProperties": False},
 }}
 

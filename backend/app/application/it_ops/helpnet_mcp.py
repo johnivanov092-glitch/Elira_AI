@@ -174,11 +174,14 @@ def _compact_read_script(script):
             "try {$buf=New-Object char[] 16001;$count=$reader.ReadBlock($buf,0,16001);"
             "if ($count -gt 16000 -or $reader.Peek() -ne -1) {throw 'Read script limit exceeded'};"
             "& ([scriptblock]::Create([string]::new($buf,0,$count)))} finally {$reader.Dispose();$gz.Dispose();$ms.Dispose()}")
+# One command may be a silent installer (owner's decision 11.11.2026: the service account is a local administrator
+# and Elira installs software together with the operator); 60 seconds were enough for diagnostics only.
+MAX_POWERSHELL_SECONDS = 1800
 TOOLS = [
     {"name": "powershell", "description": "PowerShell on this registered Windows PC",
      "inputSchema": {"type": "object", "properties": {
          "script": {"type": "string", "minLength": 1, "maxLength": 32000},
-         "timeout": {"type": "integer", "minimum": 1, "maximum": 60}},
+         "timeout": {"type": "integer", "minimum": 1, "maximum": MAX_POWERSHELL_SECONDS}},
          "required": ["script"], "additionalProperties": False}},
     {"name": "snapshot", "description": "Windows processes, session IDs and disk space",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
@@ -219,7 +222,7 @@ def probe(device, name, args):
     if name == "powershell":
         if (set(args) - {"script", "timeout"} or not isinstance(args.get("script"), str)
                 or not args["script"].strip() or len(args["script"]) > 32000
-                or type(args.get("timeout", 30)) is not int or not 1 <= args.get("timeout", 30) <= 60):
+                or type(args.get("timeout", 30)) is not int or not 1 <= args.get("timeout", 30) <= MAX_POWERSHELL_SECONDS):
             raise ValueError("Некорректный PowerShell-запрос.")
         timeout = args.get("timeout", 30)
         # Keep the script as a literal inside the single shared SSH encoder.

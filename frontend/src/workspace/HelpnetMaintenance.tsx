@@ -31,6 +31,9 @@ export type MaintenanceProgress = {
   version: 1; phase: "package" | "operation"; ordinal: number; operation: Operation | null; total: number;
   first_received_at: number; phase_received_at: number; last_received_at: number; receipts: MaintenanceReceipt[];
 };
+// The operator may end a job the server no longer expects anything from: its result never came, or it was
+// cancelled before the PC took it.
+const closable = (job: MaintenanceJob) => job.state === "unconfirmed" || job.state === "cancel_requested" && job.attempt === 0;
 export type MaintenanceJob = {
   id: string; device: string; request_id: string; state: JobState; plan_sha: string; operations: Operation[];
   download_kind: "initial_patch" | "recovery" | null;
@@ -256,11 +259,13 @@ export function HelpnetMaintenance({ device, refreshList, refreshing = false, re
         {job.state === "awaiting_receipt" && <p>Пакет предназначен для локального запуска с UAC. Сервер ещё не получил подтверждение установки и проверок; скачивание не означает успех.</p>}
         {job.state === "awaiting_receipt" && job.download_kind && <button disabled={busy || !ready || !allowed || job.expires <= Date.now() / 1000}
           onClick={() => void action(() => download(job.download_kind!,job))}>Повторно скачать тот же пакет</button>}
-        {job.state === "unconfirmed" && <>
-          <p>Сервер не получил результат этого задания. Если установщик на ПК уже не работает, закройте задание: его пакет и код перестанут действовать, и можно будет выдать новые.</p>
+        {closable(job) && <>
+          <p>{job.state === "unconfirmed"
+            ? "Сервер не получил результат этого задания. Если установщик на ПК уже не работает, закройте задание: его пакет и код перестанут действовать, и можно будет выдать новые."
+            : "Остановка запрошена, а ПК это задание так и не взял. Пока оно не закрыто, модуль обслуживания не установить и новый пакет не выдать. Если пакет на ПК не запущен, закройте задание: его пакет и код перестанут действовать."}</p>
           {!closing && <button disabled={busy} onClick={() => setClosing(true)}>Закрыть задание без результата</button>}
         </>}
-        {closing && job.state === "unconfirmed" && <div role="alertdialog" aria-label="Подтверждение закрытия задания">
+        {closing && closable(job) && <div role="alertdialog" aria-label="Подтверждение закрытия задания">
           <p>Закрыть задание без результата с ПК? Убедитесь, что установщик на этом ПК не запущен. Вернуть задание нельзя: этот пакет и его код больше не сработают.</p>
           <button disabled={busy} onClick={() => void action(() => updateJob("/job/close", "POST", {job_id:job.id}))}>Подтвердить закрытие</button>
           <button disabled={busy} onClick={() => setClosing(false)}>Не закрывать</button>
