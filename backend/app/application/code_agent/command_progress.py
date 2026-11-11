@@ -13,6 +13,14 @@ notice is never the answer.
 John 2026-11-09: versioned file pages already present in context also use
 bounded recovery. Fresh pages, changed files and rehydration after compaction
 are never counted as stale reads; their sequence is independent of Web calls.
+
+John 2026-11-12: a pointless repeat of a command — the same run_bash command,
+the same result, nothing else done in between — is turned elsewhere, not
+stopped: after five such runs in a row (three when it fails with the same
+error) the command is not run again, the model gets the earlier output and a
+note to look elsewhere, and the task goes on; any other executed call or a
+changed file lifts it. Ignored three times in a row, the model answers with
+what it has. A command whose result changes (the Plex run above) is never held.
 """
 from __future__ import annotations
 
@@ -21,6 +29,12 @@ import json
 from typing import Any
 
 REPEAT_LIMITED_TOOLS = frozenset({"web_search", "web_fetch"})
+# John 2026-11-12 (run 95fbb32d: one command 218 times in a row, the same output, nine minutes): a pointless
+# repeat is not a reason to stop the task — the command is no longer re-run and the model is told to look
+# elsewhere; only when that is ignored does it answer with what it has. Any other action lifts it.
+POINTLESS_REPEATS = 5      # the same run_bash command, the same result, nothing else done in between
+FAILED_REPEATS = 3         # the same, when the command fails with the same error: a rerun cannot help sooner
+IGNORED_REDIRECTS = 3      # redirects in a row before the turn without tools
 
 
 def command_digest(command: str, *, argv: list[str] | None = None) -> str:
@@ -76,6 +90,7 @@ class CommandProgress:
         self._file_sequence: list[str] = []
         self._pending_call: str | None = None
         self._call_notice: dict[str, str] = {}
+        self._streak: dict[str, Any] = {}
 
     @classmethod
     def from_snapshot(cls, value: Any) -> "CommandProgress":
@@ -169,17 +184,77 @@ class CommandProgress:
             self._notice.clear()
             self._diagnostics.clear()
             self._revision = 0
+            self._streak = {}
 
     def before_dispatch(
         self, tool_name: str, arguments: Any, *, cwd: str, epoch: str | int = 0,
         model_turn: int | None = None,
     ) -> dict[str, Any] | None:
-        """Web only: warn on call three; refuse call five in a row or six overall."""
+        """Web: warn on call three; refuse call five in a row or six overall. A command: see _pointless_repeat."""
         self._sync_epoch(epoch)
+        if tool_name == "run_bash":
+            return self._pointless_repeat(_call_key(tool_name, arguments))
         if tool_name not in REPEAT_LIMITED_TOOLS:
             return None
         key = _call_key(tool_name, arguments)
         return self._count_repeat(tool_name, key)
+
+    def _pointless_repeat(self, key: str) -> dict[str, Any] | None:
+        """The same command after POINTLESS_REPEATS identical results in a row is not run again.
+
+        The task goes on: the model gets the earlier output and is told to look elsewhere. The streak ends
+        with any other executed call, a changed result or changed files, so a command whose input was
+        rewritten between runs (the Plex run of 12.10) is never held. Ignored IGNORED_REDIRECTS times in a
+        row, the next turn has no tools and the model answers with what it has — never a "blocked" stop.
+        """
+        streak = self._streak
+        if streak.get("key") != key or streak.get("count", 0) < streak.get("limit", POINTLESS_REPEATS):
+            return None
+        streak["redirects"] = streak.get("redirects", 0) + 1
+        count, shown = streak["count"], streak.get("tail") or "(пусто)"
+        if streak["redirects"] > IGNORED_REDIRECTS:
+            text = (
+                f"[ВОССТАНОВЛЕНИЕ ХОДА ЗАДАЧИ] Команда {count} раз подряд дала один и тот же результат, "
+                f"{IGNORED_REDIRECTS} указания сменить способ не помогли. Инструменты на этот ход отключены. "
+                "Ответь пользователю как есть: что сделано и чем это подтверждено, что не получилось и на чём "
+                "именно ты остановилась, что предлагаешь дальше. Не называй сделанным то, чего результат не подтвердил."
+            )
+            status = "answer_only"
+        else:
+            text = (
+                f"[ВОССТАНОВЛЕНИЕ ХОДА ЗАДАЧИ] Эта команда уже {count} раз подряд дала один и тот же результат, "
+                "и между запусками ничего не менялось — снова она не запущена. Её вывод:\n"
+                f"{shown}\n"
+                "Посмотри в другую сторону: прочитай файл или вывод целиком и сравни с ожидаемым, измени код, "
+                "данные или саму команду. После любого другого действия команда снова запустится."
+            )
+            status = "redirected"
+        return {"status": status, "reason": "repeated_command_result", "call_sha256": key,
+                "call_count": count, "consecutive_calls": count, "redirects": streak["redirects"],
+                "business_outcome": "not_assessed", "text": text}
+
+    def _track_streak(self, tool_name: str, key: str, output: dict[str, Any], execution_status: str) -> None:
+        if not tool_name:
+            return                                   # the per-step epoch sync, not a call
+        exit_code = output.get("exit_code") if isinstance(output, dict) else None
+        typed = (isinstance(output, dict) and isinstance(output.get("stdout"), str)
+                 and isinstance(output.get("stderr"), str))
+        if (tool_name != "run_bash" or execution_status not in {"ok", "error"} or type(exit_code) is not int
+                or not (typed or _valid_digest(output.get("output_sha256")))):
+            self._streak = {}                        # any other executed call is "looking elsewhere"
+            return
+        shown = _normalized_result({"stdout": output["stdout"], "stderr": output["stderr"]}) if typed \
+            else output["output_sha256"]
+        result = _digest({"exit_code": exit_code, "output": shown})
+        if self._streak.get("key") == key and self._streak.get("result") == result:
+            self._streak["count"] += 1
+            self._streak["redirects"] = 0
+            return
+        tail = ((output.get("stdout") or "") + ("\n" + output["stderr"] if output.get("stderr") else "")
+                if typed else str(output.get("text") or "")).strip()
+        self._streak = {"key": key, "result": result, "count": 1, "redirects": 0,
+                        "limit": POINTLESS_REPEATS if exit_code == 0 else FAILED_REPEATS,
+                        "tail": (tail[-600:] if "exit=" in tail[-600:] else f"exit={exit_code}\n{tail[-600:]}").strip()}
 
     def _count_repeat(self, tool_name: str, key: str, *, file_read: bool = False) -> dict[str, Any] | None:
         """Shared bounded recovery for Web calls and proven stale file pages."""
@@ -271,6 +346,7 @@ class CommandProgress:
         result_hint = self._observe_command_result(
             tool_name, arguments, output, execution_status=execution_status, epoch=epoch, cwd=cwd,
         )
+        self._track_streak(tool_name, key, output, execution_status)
         return call_hint or result_hint
 
     def _observe_command_result(

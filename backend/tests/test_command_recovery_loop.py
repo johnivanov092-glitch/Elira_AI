@@ -1,4 +1,4 @@
-"""Outside the Web a repeated command runs; the Web limit ends in the model's own answer."""
+"""A command repeated with the same result is turned elsewhere, never a stop; the Web limit ends in the model's own answer."""
 import sys
 
 from app.application.code_agent.agent_loop import stream_code_agent
@@ -6,34 +6,59 @@ from app.application.code_agent.delivery_session import build_continuation_kwarg
 from app.application.code_agent.run_journal import RunJournal
 
 
-def test_repeated_skill_command_runs_until_the_model_answers(tmp_path, monkeypatch):
-    # John 2026-10-12: no repeat limit outside the Web; a command is never refused.
+def _same_command_until(tmp_path, monkeypatch, run_id, script):
+    """A model that follows `script`: "cmd" — the same command, "read" — another step, a text — the answer."""
     monkeypatch.setenv("ELIRA_AGENT_RUNS_DIR", str(tmp_path / "runs"))
-    model_calls = 0
+    (tmp_path / "notes.txt").write_text("заметка\n", encoding="utf-8")
     command = f'"{sys.executable}" -c "print(123)"'
+    seen = []
 
-    def chat(**_kwargs):
-        nonlocal model_calls
-        model_calls += 1
-        if model_calls == 8:
-            return {"message": {"content": "Команда семь раз вывела 123.", "tool_calls": []}}
+    def chat(**kwargs):
+        seen.append(bool(kwargs.get("tools")))
+        step = script[min(len(seen), len(script)) - 1]
+        if not kwargs.get("tools"):
+            return {"message": {"content": "Команда пять раз вывела 123, причину найти не удалось.", "tool_calls": []}}
+        if step not in {"cmd", "read"}:
+            return {"message": {"content": step, "tool_calls": []}}
+        call = (("run_bash", {"command": command}) if step == "cmd" else ("read_file", {"path": "notes.txt"}))
         return {"message": {"content": "", "tool_calls": [{
-            "id": f"repeat-{model_calls}", "type": "function",
-            "function": {"name": "run_bash", "arguments": {"command": command}},
-        }]}}
+            "id": f"call-{len(seen)}", "type": "function", "function": {"name": call[0], "arguments": call[1]}}]}}
 
-    run_id = "repeated-skill-command"
     events = list(stream_code_agent(
         user_message="Проверь существующие данные проекта.", project_root=tmp_path,
         model="test-model", chat_fn=chat, run_id=run_id,
         auto_remember=False, permission_mode="bypass", thinking=False,
     ))
-    assert len([e for e in events if e["type"] == "tool_started" and e["tool"] == "run_bash"]) == 7
+    return events, seen
+
+
+def test_a_command_repeated_with_the_same_result_is_turned_elsewhere_and_the_task_goes_on(tmp_path, monkeypatch):
+    # John 2026-11-12 (run 95fbb32d: one command 218 times in a row): not a stop of the task. The sixth
+    # identical run is not executed, the model gets the earlier output and a note to look elsewhere; after
+    # another step the same command runs again. Narrows «no repeat limit outside the Web» of 2026-10-12.
+    events, _ = _same_command_until(
+        tmp_path, monkeypatch, "repeat-then-elsewhere",
+        ["cmd"] * 7 + ["read", "cmd", "Команда выводит 123; файл заметок прочитан."])
     receipts = [e for e in events if e["type"] == "tool_call" and e["tool"] == "run_bash"]
-    assert all(e.get("dispatched") is not False for e in receipts)
-    assert not any(e.get("error") == "repeated_tool_call" for e in events)
-    assert events[-1]["stop_reason"] == "answer"
-    assert RunJournal.load(run_id).state["command_progress"]["calls"] == {}
+    assert [e.get("dispatched") is not False for e in receipts] == [True] * 5 + [False, False] + [True]
+    assert receipts[5]["error"] == "repeated_command_result" and "другую сторону" in receipts[5]["result"]
+    assert "123" in receipts[5]["result"]                       # the earlier output comes with the note
+    assert len([e for e in events if e["type"] == "tool_started" and e["tool"] == "run_bash"]) == 6
+    final = next(e for e in events if e["type"] == "final_response")
+    assert final["text"].startswith("Команда выводит 123") and "ВОССТАНОВЛЕНИЕ" not in final["text"]
+    assert events[-1]["stop_reason"] == "answer" and events[-1]["ok"] is True
+
+
+def test_ignored_three_times_the_model_answers_with_what_it_has(tmp_path, monkeypatch):
+    events, tools_seen = _same_command_until(tmp_path, monkeypatch, "repeat-until-answer", ["cmd"] * 40)
+    assert len([e for e in events if e["type"] == "tool_started" and e["tool"] == "run_bash"]) == 5
+    receipts = [e for e in events if e["type"] == "tool_call" and e["tool"] == "run_bash"]
+    assert len(receipts) == 9 and [e.get("dispatched") for e in receipts[5:]] == [False] * 4
+    assert tools_seen[-1] is False and all(tools_seen[:-1])     # one last turn without tools
+    final = next(e for e in events if e["type"] == "final_response")
+    assert final["text"].startswith("Команда пять раз вывела 123") and "ВОССТАНОВЛЕНИЕ" not in final["text"]
+    assert events[-1]["stop_reason"] == "answer"                # an answer, not "blocked"
+    assert RunJournal.load("repeat-until-answer").state["command_progress"]["calls"] == {}
 
 
 def test_web_repeat_limit_gives_the_model_a_last_turn_without_tools(tmp_path, monkeypatch):

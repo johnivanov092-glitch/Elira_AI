@@ -299,3 +299,65 @@ def test_command_result_hash_ignores_nested_skill_receipt_metadata() -> None:
 def test_malformed_call_snapshots_are_discarded(snapshot) -> None:
     tracker = CommandProgress.from_snapshot(snapshot)
     assert tracker.snapshot()["calls"] == {} and tracker.context() == ""
+
+
+PROBE = {"command": "python -c \"import summary; print(summary.run('in.log', 'out.csv'))\""}
+
+
+def _ran(tracker: CommandProgress, args: dict, stdout: str, *, exit_code: int = 0, epoch: int = 0) -> dict | None:
+    """One executed run_bash call: asked, run, observed. Returns what the tracker said before the run."""
+    held = tracker.before_dispatch("run_bash", args, cwd="D:/work", epoch=epoch)
+    if held is None:
+        tracker.observe("run_bash", args, {"ok": exit_code == 0, "exit_code": exit_code, "stdout": stdout, "stderr": ""},
+                        execution_status="ok" if exit_code == 0 else "error", epoch=epoch, cwd="D:/work")
+    return held
+
+
+def test_a_command_repeated_with_the_same_result_is_turned_elsewhere_not_stopped() -> None:
+    # Run 95fbb32d (installed Elira, 2026-11-12): one probe 218 times in a row, the same output, nine minutes.
+    # John: not a stop of the task — look elsewhere; if that does not help, answer with what there is.
+    tracker = CommandProgress()
+    assert [_ran(tracker, PROBE, "0\nhour,error,warn\n") for _ in range(5)] == [None] * 5     # five real runs
+    turned = [_ran(tracker, PROBE, "0\nhour,error,warn\n") for _ in range(3)]
+    assert [item["status"] for item in turned] == ["redirected"] * 3
+    assert "hour,error,warn" in turned[0]["text"] and "другую сторону" in turned[0]["text"]  # the earlier output is given
+    last = _ran(tracker, PROBE, "0\nhour,error,warn\n")
+    assert last["status"] == "answer_only" and last["reason"] == "repeated_command_result"
+    assert "Не называй сделанным" in last["text"]
+
+
+def test_any_other_step_or_change_lets_the_same_command_run_again() -> None:
+    tracker = CommandProgress()
+    for _ in range(5):
+        assert _ran(tracker, PROBE, "same") is None
+    assert _ran(tracker, PROBE, "same")["status"] == "redirected"
+    tracker.observe("read_file", {"path": "summary.py"}, {"ok": True, "text": "code"})       # she looked elsewhere
+    assert _ran(tracker, PROBE, "same") is None                                              # the command runs again
+    for _ in range(4):
+        assert _ran(tracker, PROBE, "same") is None
+    assert _ran(tracker, PROBE, "same")["status"] == "redirected"
+    assert _ran(tracker, PROBE, "same", epoch=1) is None                                     # a file was changed: a new state
+    other = {"command": "python summary.py --selftest"}
+    for _ in range(4):                                                                       # a new streak: five runs in all
+        assert _ran(tracker, PROBE, "same", epoch=1) is None
+    assert _ran(tracker, other, "ok", epoch=1) is None                                       # another command is never held
+    assert _ran(tracker, PROBE, "same", epoch=1) is None                                     # and it ends the streak
+
+
+def test_a_command_whose_result_changes_is_never_held() -> None:
+    # The Plex run 2026-10-12: one command line with a rewritten --input file — six different scripts.
+    tracker = CommandProgress()
+    plex = {"command": "python admin.py ssh --input plex_query.json --workspace ."}
+    assert [_ran(tracker, plex, f"sessions={number}") for number in range(12)] == [None] * 12
+    waiting = {"command": "ping -n 1 192.168.88.10"}
+    assert [_ran(tracker, waiting, f"time={number}ms") for number in range(12)] == [None] * 12
+
+
+def test_the_same_error_three_times_in_a_row_is_enough() -> None:
+    tracker = CommandProgress()
+    failing = {"command": "python summary.py --selftest"}
+    assert [_ran(tracker, failing, "", exit_code=1) for _ in range(3)] == [None] * 3
+    held = _ran(tracker, failing, "", exit_code=1)
+    assert held["status"] == "redirected" and "exit=1" in held["text"]
+    assert _ran(tracker, {"command": "type summary.py"}, "def run(): ...") is None            # another step
+    assert _ran(tracker, failing, "", exit_code=1) is None                                    # may be needed again
