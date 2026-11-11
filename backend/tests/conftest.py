@@ -45,3 +45,7 @@ def isolated_web_skill_state(tmp_path, monkeypatch):
     from webskill.infrastructure.web_corpus import store
     context.configure(tmp_path / "web-skill-state")
     monkeypatch.setattr(store, "_DB_PATH_OVERRIDE", str(tmp_path / "web-skill.sqlite3"))
+    # The suite's HTTP doubles speak SearXNG only. News feeds are a second network source with their own tests
+    # (skills/web-research/tests/test_news_feeds.py); a test that wants them patches this name itself.
+    from webskill.core import news_feeds
+    monkeypatch.setattr(news_feeds, "search_news_feeds", lambda *args, **kwargs: ([], []))

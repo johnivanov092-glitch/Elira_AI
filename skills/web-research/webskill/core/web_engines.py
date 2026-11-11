@@ -152,6 +152,7 @@ def search_searxng(
     time_range: str | None = None,
     categories: str | None = None,
     pageno: int | None = None,
+    period_retry: bool = True,
 ) -> List[Dict[str, str]]:
     """Query the self-hosted SearXNG metasearch JSON API. SearXNG already
     owns its upstream engine selection; this client uses only that endpoint. Returns snippet-level results (no raw page content — the
@@ -240,8 +241,8 @@ def search_searxng(
         len(results) < min(max_results, 2) or (warnings and not feed_rows)
     ):
         try:
-            general = search_searxng(query, max_results=max_results,
-                                     time_range=time_range, categories="general")
+            general = search_searxng(query, max_results=max_results, time_range=time_range,
+                                     categories="general", period_retry=False)  # the caller drops the period once
             warnings.extend(general.engine_warnings)
             seen = {row["href"] for row in results}
             results.extend(row for row in general if row["href"] not in seen)
@@ -250,13 +251,14 @@ def search_searxng(
                 "engine": "SearXNG general", "error": redact_text(str(exc))[:240],
             }])
         warnings = [dict(pair) for pair in dict.fromkeys(tuple(sorted(row.items())) for row in warnings)]
-    if not results and "time_range" in params and first_page:
+    if not results and "time_range" in params and first_page and period_retry:
         # No engine reachable from the server applies a period (measured 11.11.2026): the request comes back
         # empty. One attempt without it; these rows carry no filter_time_range, so the tool reports
         # «фильтр периода не применён» for each of them.
         plain = search_searxng(query, max_results=max_results, categories=categories)
         note = {"engine": "SearXNG",
-                "error": f"no engine applied the period '{time_range}'; these results are not limited by date"}
+                "error": f"no engine applied the period '{time_range}'; these results are not limited by date: "
+                         "say so in the answer and take the date from the page itself"}
         return SearchResults(list(plain), engine_warnings=[*warnings, *plain.engine_warnings, note])
     if not results and warnings:
         raise SearchUnavailable("SearXNG upstream search failed: " + search_warning_text(warnings),

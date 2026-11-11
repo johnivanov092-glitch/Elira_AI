@@ -114,13 +114,12 @@ class WebEngineStackTest(unittest.TestCase):
 
         with patch.dict(os.environ, {"SEARXNG_URL": "http://searxng.local:8003"}, clear=False), \
              patch.object(we, "session", return_value=fake_session):
-            # Cyrillic query → auto language=ru; news category + time_range passed through.
+            # Cyrillic query → auto language=ru; news category + time_range passed through. Everything came
+            # back empty, so the period is dropped for exactly one more attempt (no engine applies it).
             we.search_searxng("курс доллара", categories="news", time_range="week")
-            self.assertEqual(captured["params"]["language"], "ru")
-            self.assertEqual([item["categories"] for item in captured["calls"]], ["news", "general"])
-            self.assertTrue(all(item["time_range"] == "week" and item["language"] == "ru"
-                                for item in captured["calls"]))
-            self.assertEqual(captured["params"]["time_range"], "week")
+            self.assertEqual([item["categories"] for item in captured["calls"]], ["news", "general", "news", "general"])
+            self.assertEqual([item.get("time_range") for item in captured["calls"]], ["week", "week", None, None])
+            self.assertTrue(all(item["language"] == "ru" for item in captured["calls"]))
             # English query → SearXNG default (no forced language); bad time_range dropped.
             captured.clear()
             we.search_searxng("fastapi latest version", time_range="bogus")
