@@ -31,7 +31,7 @@ def reconcile() -> dict[str, Any]:
     unknown (server briefly unreachable) — that would fake a drift.
     """
     live = drift_probes.probe_live_facts()
-    reachable = any(v is not None for v in live.values())
+    reachable = any(live.get(key) is not None for key in drift_probes.LLM_FACT_KEYS)
     facts: list[dict[str, Any]] = []
     drifts: list[dict[str, Any]] = []
 

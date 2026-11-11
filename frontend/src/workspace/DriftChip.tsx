@@ -8,7 +8,12 @@ const POLL_MS = 45_000;
 const LABELS: Record<string, string> = {
   active_model: "Активная модель",
   server_context_window: "Окно контекста (n_ctx)",
+  web_search_general: "Веб-поиск: обычная выдача",
+  web_search_news: "Веб-поиск: новости",
+  web_search_failing_engines: "Веб-поиск: отказавшие поисковики",
+  web_news_feed: "Лента новостей",
 };
+const SEARCH_VALUES: Record<string, string> = { ok: "результаты есть", empty: "пусто", none: "нет" };
 
 /** Show only the filename for a model path; pass other values through. */
 function display(key: string, v: string | null | undefined): string {
@@ -17,6 +22,7 @@ function display(key: string, v: string | null | undefined): string {
     const parts = v.split("/");
     return parts[parts.length - 1] || v;
   }
+  if (key.startsWith("web_")) return SEARCH_VALUES[v] ?? v;
   return v;
 }
 
@@ -62,7 +68,7 @@ export function DriftChip() {
       <IconButton
         onClick={() => setOpen((v) => !v)}
         active={open || count > 0}
-        title="Сверка с сервером — дрейф активной модели / окна контекста"
+        title="Сверка с сервером — активная модель, окно контекста, веб-поиск"
         aria-label="Дрейф-детектор сервера"
       >
         <Server size={16} />

@@ -103,3 +103,60 @@ class DriftDetectorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SearchHealthProbeTest(unittest.TestCase):
+    """The daily search check: results or none, failing engines, the news feed (owner's request 11.11.2026)."""
+
+    class _Reply:
+        def __init__(self, payload=None, content=b""):
+            self._payload, self.content = payload, content
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    def _probe(self, answer):
+        with patch.dict("os.environ", {"SEARXNG_URL": "http://searx.test/"}):
+            with patch.object(drift_probes.requests, "get", side_effect=answer):
+                return drift_probes.probe_search_facts()
+
+    def test_results_failing_engines_and_feed_become_facts(self) -> None:
+        def answer(url, params=None, **kwargs):
+            if "bing.com" in url:
+                return self._Reply(content=b"<rss><channel><item/></channel></rss>")
+            self.assertEqual(url, "http://searx.test/search")
+            if params.get("categories") == "news":
+                return self._Reply({"results": [], "unresponsive_engines": [["bing news", "parsing error"]]})
+            return self._Reply({"results": [{"url": "https://example.com"}], "unresponsive_engines": []})
+
+        self.assertEqual(self._probe(answer), {"web_search_general": "ok", "web_search_news": "empty",
+                                                "web_search_failing_engines": "bing news", "web_news_feed": "ok"})
+
+    def test_an_unreachable_search_stays_unknown_instead_of_faking_a_change(self) -> None:
+        def answer(url, **kwargs):
+            raise drift_probes.requests.ConnectionError("down")
+
+        self.assertEqual(set(self._probe(answer).values()), {None})
+
+    def test_search_going_empty_is_a_drift_and_does_not_decide_model_reachability(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        old, drift_store.DB_PATH = drift_store.DB_PATH, Path(tmp.name) / "drift_search.db"
+        try:
+            drift_store.init_db()
+            first = {"active_model": None, "server_context_window": None, "web_search_general": "ok"}
+            with patch.object(drift_probes, "probe_live_facts", return_value=first):
+                with patch("app.application.event_bus.runtime.emit_event"):
+                    result = drift_runtime.reconcile()
+            self.assertFalse(result["reachable"])
+            changed = {**first, "web_search_general": "empty"}
+            with patch.object(drift_probes, "probe_live_facts", return_value=changed):
+                with patch("app.application.event_bus.runtime.emit_event") as emit:
+                    result = drift_runtime.reconcile()
+            self.assertEqual([drift["key"] for drift in result["drifts"]], ["web_search_general"])
+            emit.assert_called_once()
+        finally:
+            drift_store.DB_PATH = old
+            tmp.cleanup()
