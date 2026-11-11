@@ -386,13 +386,12 @@ def test_a_reissued_package_replaces_the_earlier_record_of_the_same_pc(operator,
     ledger = operator["root"] / "secrets/wireguard/enrollment" / (index + ".json")
     second = archive.with_name("Helpnet-Factory label-r2-Windows-x64.zip")
     second.write_bytes(b"inert reissued archive")
-    write_json(ledger, {**json.loads(ledger.read_text()), "package_revision": 2, "archive": str(second),
+    write_json(ledger, {**json.loads(ledger.read_text(encoding="utf-8")), "package_revision": 2, "archive": str(second),
                         "archive_sha256": hashlib.sha256(second.read_bytes()).hexdigest()})
     descriptor, request, result = service._job_paths(operator["root"], later)
     first = service._read_job(operator["root"], REQUEST)
     service._save(descriptor, {"version": 1, "request_id": later, "name": "Factory label", "target_family": "workstation",
                                "new_generation": False, "device": DEVICE, "created": first["created"] + 0.001,
-                               # Not time.time(): on Windows it can still equal the first record's clock tick.
                                "status": "complete", "exit_code": 0, "finished": first["created"] + 0.002})
     write_json(request, {"name": "Factory label", "target_family": "workstation", "new_generation": False})
     write_json(result, {"status": "complete", "name": "Factory label", "peer": DEVICE, "archive": str(second),
