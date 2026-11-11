@@ -379,12 +379,51 @@ class RunJournal:
                  "Это наблюдения runtime, не новые результаты инструментов:\n"
                  + json.dumps(pending, ensure_ascii=False)}]
 
+    @staticmethod
+    def _window_shows_tail(stored: list[dict[str, Any]], shown: list[dict[str, Any]]) -> bool:
+        """A server-kept chat sends only its last rows, the oldest one possibly cut by the size cap.
+
+        The accepted anchor still describes that chat when every row the window
+        shows is the tail of the stored transcript (John 2026-11-11: a PC chat
+        that outgrew its window lost the real tool calls of earlier turns, and
+        the model began to answer "done" without calling anything).
+        """
+        if not shown or len(shown) > len(stored):
+            return False
+        tail = stored[-len(shown):]
+        oldest_shown, oldest_stored = shown[0], tail[0]
+        return (oldest_shown.get("role") == oldest_stored.get("role")
+                and str(oldest_stored.get("content") or "").startswith(str(oldest_shown.get("content") or ""))
+                and tail[1:] == shown[1:])
+
+    @staticmethod
+    def _messages_of_window(messages: list[dict[str, Any]], shown: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Model history of the turns the window still shows, with their real tool calls and results.
+
+        A server-kept chat never ends (one transcript per PC), so its model
+        history must stay as bounded as its window: older turns leave both.
+        The cut is made at a user message, which keeps every tool group whole.
+        """
+        from app.application.context.compaction import RUNTIME_BLOCK_KEY
+
+        turns_shown = sum(1 for row in shown if row.get("role") == "user")
+        starts = [index for index, message in enumerate(messages)
+                  if message.get("role") == "user" and not message.get(RUNTIME_BLOCK_KEY)]
+        if not 0 < turns_shown <= len(starts):
+            return messages
+        return messages[starts[-turns_shown]:]
+
     @classmethod
     def history_for_next_message(cls, run_id: str, *, session_id: str | None,
                                  project_root: Path | str,
                                  conversation_history: list[dict[str, Any]],
-                                 prepared_history: list[dict[str, Any]] | None = None) -> list[dict[str, Any]] | None:
-        """Resolve an opaque reference only against the exact visible transcript."""
+                                 prepared_history: list[dict[str, Any]] | None = None,
+                                 windowed: bool = False) -> list[dict[str, Any]] | None:
+        """Resolve an opaque reference only against the exact visible transcript.
+
+        ``windowed`` is for a transcript the server itself keeps and sends as a
+        sliding window: there the window must be the tail of the stored one.
+        """
         from app.application.code_agent.history import _coerce_history, is_runtime_block, visible_history
 
         try:
@@ -404,8 +443,12 @@ class RunJournal:
             visible = visible_history(conversation_history)
             last_assistant = max((index for index, message in enumerate(visible)
                                   if message["role"] == "assistant"), default=-1)
-            if payload["visible_history"] != visible[:last_assistant + 1]:
-                raise ValueError("visible transcript mismatch")
+            shown = visible[:last_assistant + 1]
+            messages = payload["messages"]
+            if payload["visible_history"] != shown:
+                if not (windowed and cls._window_shows_tail(payload["visible_history"], shown)):
+                    raise ValueError("visible transcript mismatch")
+                messages = cls._messages_of_window(messages, shown)
             suffix = visible[last_assistant + 1:]
             if suffix:
                 prepared = [message for message in _coerce_history(
@@ -417,7 +460,7 @@ class RunJournal:
                 # Resource binding/enrichment stays with the route's existing owner.
                 suffix = [{"role": "user", "content": message["content"]}
                           for message in prepared[last_assistant + 1:] if message["role"] == "user"]
-            return [*payload["messages"], *journal.pending_model_history_context(), *suffix]
+            return [*messages, *journal.pending_model_history_context(), *suffix]
         except (OSError, ValueError, TypeError) as exc:
             logger.info("model history reference %s unavailable: %s; using visible history", run_id, exc)
             return None
@@ -634,6 +677,13 @@ class RunJournal:
             self._state["web_cadence_correction_sent"] = True
         if event_type == "answer_format_correction" and event.get("contract") == "web_source_citation":
             self._state["web_source_correction_sent"] = True
+        if event_type == "answer_format_correction" and event.get("contract") == "device_action":
+            self._state["device_action_correction_sent"] = True
+        if event_type == "tool_call" and isinstance(event.get("tool"), str):
+            # Which tools this run has called survives a pause: the in-memory evidence starts empty on Resume.
+            called = self._state.setdefault("called_tools", [])
+            if event["tool"][:80] not in called and len(called) < 64:
+                called.append(event["tool"][:80])
         step = int(event.get("step") or event.get("steps") or 0)
         runtime_activation = event.get("runtime_activation")
         if isinstance(runtime_activation, dict):

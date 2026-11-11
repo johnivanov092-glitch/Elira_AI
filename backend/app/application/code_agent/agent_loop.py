@@ -422,6 +422,10 @@ def _stream_code_agent_core(
         _last_failure: dict[str, str] = {}  # for the deterministic stop summary
         _failure_counts: dict[str, int] = {}
         acceptance = AnswerAcceptance()
+        # A PC chat reaches its PC only through the Helpnet tool; acceptance checks that the run used it.
+        from app.application.it_ops.helpnet_agent import device_for_root
+        from app.application.tool_providers.helpnet import DEVICE_TOOLS
+        device_tools = DEVICE_TOOLS if device_for_root(root) else frozenset()
         # Web research path (John, 2026-10-05): read 2 sites → enough? answer :
         # read more, up to the site limit → then the model always answers from
         # what it read. Non-empty = the next turn is an answer turn without tools.
@@ -464,6 +468,9 @@ def _stream_code_agent_core(
             quote_word_limit = saved_quote_word_limit
         acceptance.quote_correction_sent = bool(durable_state.get("quote_word_limit_correction_sent"))
         acceptance.quote_source_correction_sent = bool(durable_state.get("quote_source_correction_sent"))
+        acceptance.device_action_correction_sent = bool(durable_state.get("device_action_correction_sent"))
+        # Tools called before a pause count: the run evidence itself starts empty on Resume.
+        called_before = tuple(name for name in durable_state.get("called_tools") or () if isinstance(name, str))
         acceptance.cadence_correction_sent = bool(durable_state.get("web_cadence_correction_sent"))
         # ── Structured planning preflight ────────────────────────────────────
         # On a structured task the selected reasoning mode is used for a planning
@@ -996,13 +1003,15 @@ def _stream_code_agent_core(
                     criteria_rows=criteria.report(),
                     persistence_policy=run_persistence_policy(rid),
                     quote_word_limit=quote_word_limit, durable_task=str(durable_state.get("task") or ""),
-                    step=step, run_id=rid,
+                    step=step, run_id=rid, device_tools=device_tools, called_tools=called_before,
                 )
                 if answer_decision.action == "retry":
                     if answer_decision.activate_groups:
                         activation.activate_groups(answer_decision.activate_groups)
                         schema_update = activation.rebuild()
                         registry, all_schemas = schema_update.registry, schema_update.schemas
+                    if answer_decision.fresh_context and turn_context.set_aside_earlier_turns():
+                        call_log.append("the step is repeated without the chat's earlier turns")
                     turn_context.messages.extend(answer_decision.messages)
                     acceptance.commit(answer_decision)
                     if answer_decision.log_note is not None:
@@ -1016,6 +1025,8 @@ def _stream_code_agent_core(
                         yield correction_event
                     continue
                 final_text, answer_status = answer_decision.text, answer_decision.answer_status
+                if answer_decision.restore_context:
+                    turn_context.restore_earlier_turns()
                 final_text, status_report = split_status_report(final_text)
                 criteria.finalize_conditionals()
                 # Background processes are reported, never auto-stopped on a healthy
@@ -1682,6 +1693,8 @@ def stream_code_agent(
             history_run_id, session_id=session_id, project_root=project_root,
             conversation_history=list((_visible_request or {}).get("history", conversation_history or [])),
             prepared_history=conversation_history,
+            # A PC chat's history is the server's own sliding window of that chat, not a client transcript.
+            windowed=bool(support_device),
         )
     read_only = bool(read_only or resume and (journal.state.get("request") or {}).get("read_only"))
     persistence_policy = (

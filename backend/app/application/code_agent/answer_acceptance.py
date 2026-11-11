@@ -28,6 +28,14 @@ from app.application.context.compaction import RUNTIME_BLOCK_KEY
 logger = logging.getLogger(__name__)
 
 MEMORY_ANSWER_NOTE = "_Взято из памяти: в интернете для этого ответа не искала._"
+DEVICE_ANSWER_NOTE = "_Без обращения к ПК: для этого ответа на ПК ничего не выполнялось и не проверялось._"
+_DEVICE_ACTION_CORRECTION = (
+    "[Проверка действия] В этом прогоне инструмент ПК ({tools}) не вызывался: на ПК ничего не выполнено "
+    "и о его нынешнем состоянии ничего не известно. Порядок работы в чате ПК: задача → действие инструментом → "
+    "ответ по его результату. Если оператор просит выполнить что-то на ПК или узнать что-то о ПК — вызови "
+    "инструмент сейчас и ответь по тому, что он вернул. Если обращение к ПК для ответа не нужно — ответь "
+    "без слов о выполнении и без вывода команд."
+)
 # Tools that cannot bring anything from outside; any other one (run_bash, MCP,
 # browser, SSH…) may have, so its answer is not called "from memory".
 _LOCAL_ONLY_TOOLS = frozenset({
@@ -46,6 +54,7 @@ def index_page_links(answer_text: str, index_pages: Collection[str]) -> list[str
 
 RetryReason = Literal[
     "background", "evidence", "user_constraint", "delivery", "quote", "quote_source", "web_source",
+    "device_action",
 ]
 
 
@@ -62,6 +71,9 @@ class AcceptanceDecision:
     event_task_outcome: bool = False
     event_runtime_activation: bool = False
     retain_rejected_answer: bool = True
+    # retry: repeat the step without the chat's earlier turns; accept: put them back.
+    fresh_context: bool = False
+    restore_context: bool = False
 
     @property
     def messages(self) -> tuple[dict[str, str], ...]:
@@ -84,6 +96,8 @@ class AnswerAcceptance:
     quote_source_correction_sent: bool = False
     user_constraint_correction_sent: bool = False
     web_source_correction_sent: bool = False
+    device_action_correction_sent: bool = False
+    device_first_answer: str = ""
 
     @staticmethod
     def _with_rendered_numbers(text: str, run_evidence: RunEvidence) -> str:
@@ -110,6 +124,8 @@ class AnswerAcceptance:
             self.quote_source_correction_sent = True
         elif decision.reason == "user_constraint":
             self.user_constraint_correction_sent = True
+        elif decision.reason == "device_action":
+            self.device_action_correction_sent = True
 
     def evaluate(
         self, *, final_text: str, raw_user_message: str,
@@ -118,6 +134,7 @@ class AnswerAcceptance:
         code_input_epoch: int, quote_word_limit: int | None,
         durable_task: str = "", criteria_rows: list[dict] | None = None,
         persistence_policy: dict[str, Any] | None = None, step: int, run_id: str,
+        device_tools: Collection[str] = (), called_tools: Collection[str] = (),
     ) -> AcceptanceDecision:
         if pending_redirected_jobs:
             pending_list = ", ".join(str(pid) for pid in sorted(pending_redirected_jobs))
@@ -141,6 +158,27 @@ class AnswerAcceptance:
                 "Выполни исходный запрос существующими инструментами и дай содержательный ответ пользователю. "
                 "Для поиска прочитай источники, изложи подтверждённое со ссылками; не печатай контракт или план вместо ответа."
             ))
+        # John 2026-11-11: task → action → answer by its result. In a PC chat the PC is reached only through
+        # its tool, so a run that never called it has done nothing there and knows nothing new about it
+        # (run a58ee0ee printed an invented command output, the next ones wrote «выполнено»). Such an answer
+        # sends the model back to the action once; a second one is accepted and says so itself (below).
+        # The repeated step runs without the chat's earlier turns: measured on the real model, a chat full of
+        # bare "done" answers was copied 9 times out of 9 with the note alone. If the PC is still not needed
+        # (a question, not a task), the first answer stands — it was written with the whole chat in view.
+        device_untouched = bool(device_tools) and not (
+            (run_evidence.tool_names | frozenset(called_tools)) & frozenset(device_tools))
+        if device_untouched and not self.device_action_correction_sent and not runtime_echo:
+            self.device_first_answer = final_text
+            return AcceptanceDecision(
+                "retry", final_text, reason="device_action",
+                correction=_DEVICE_ACTION_CORRECTION.format(tools=", ".join(sorted(device_tools))),
+                log_note="answer without a call to the PC tool",
+                event={"type": "answer_format_correction", "step": step, "contract": "device_action"},
+                # The unbacked text is not kept as a reply the next step could build on.
+                retain_rejected_answer=False, fresh_context=True,
+            )
+        if device_untouched and self.device_first_answer.strip() and not runtime_echo:
+            final_text = self.device_first_answer
         if quote_word_limit is not None:
             final_text = normalize_quote_word_counts(final_text)
         # Names in «…» are typography, not quotations, unless quotes were requested.
@@ -323,4 +361,8 @@ class AnswerAcceptance:
         if (strict_web and not run_evidence.web_researched and not run_evidence.sources
                 and run_evidence.tool_names <= _LOCAL_ONLY_TOOLS and final_text.strip() and not runtime_echo):
             final_text = MEMORY_ANSWER_NOTE + "\n\n" + final_text
-        return AcceptanceDecision("accept", final_text, answer_status=answer_status)
+        # The same plain statement for a PC chat: the operator sees that nothing was run on the PC, and the
+        # next turn's history does not hold a bare "done" that no tool stands behind.
+        if device_untouched and final_text.strip() and not runtime_echo:
+            final_text = DEVICE_ANSWER_NOTE + "\n\n" + final_text
+        return AcceptanceDecision("accept", final_text, answer_status=answer_status, restore_context=device_untouched)

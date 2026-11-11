@@ -177,6 +177,38 @@ class TurnContext:
         self.root, self.working_dir, self.run_id = root, working_dir, run_id
         self.working_set = FileWorkingSet(root=root, working_dir=working_dir)
         self.script_hint_sent = False
+        # The turns before this run's request (and the summaries of still older ones).
+        request = max((index for index, message in enumerate(messages)
+                       if message.get("role") == "user" and not is_runtime_block(message)), default=len(messages))
+        self._earlier_turns = [
+            message for message in messages[:request]
+            if message.get("role") in {"user", "assistant", "tool"} and (
+                not is_runtime_block(message)
+                or message.get(RUNTIME_BLOCK_KEY) in {"history_summary", "interrupted_tool_batch"})]
+        self._set_aside: list[dict[str, Any]] = []
+
+    def set_aside_earlier_turns(self) -> bool:
+        """Leave only this run in the model's view: system, runtime blocks, the current request onward.
+
+        For a repeated step whose first answer followed the earlier turns
+        instead of the task (John 2026-11-11: a PC chat full of bare "done"
+        answers was copied; a note in the system section did not outweigh it).
+        """
+        gone = {id(message) for message in self._earlier_turns}
+        kept = [message for message in self.messages if id(message) not in gone]
+        if len(kept) == len(self.messages):
+            return False
+        self._set_aside = [message for message in self.messages if id(message) in gone]
+        self.messages[:] = kept
+        return True
+
+    def restore_earlier_turns(self) -> None:
+        """Put the set-aside turns back before the run's history is saved."""
+        if not self._set_aside:
+            return
+        start = 1 if self.messages and self.messages[0].get("role") == "system" else 0
+        self.messages[start:start] = self._set_aside
+        self._set_aside = []
 
     def initialize_skills(self, *, resume: bool) -> None:
         self.sent_guidance: set[str] = set()
