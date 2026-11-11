@@ -660,11 +660,19 @@ class RunEvidence:
         for url in output.get("index_pages") or []:
             if isinstance(url, str):
                 self._web_index_pages.add(url)
-        for field, target in (("page_dates", self._web_page_dates), ("page_texts", self._web_page_texts)):
-            values = output.get(field)
-            if isinstance(values, dict):
-                target.update({url: value for url, value in values.items()
-                               if isinstance(url, str) and isinstance(value, str)})
+        dates = output.get("page_dates")
+        if isinstance(dates, dict):
+            self._web_page_dates.update({url: value for url, value in dates.items()
+                                         if isinstance(url, str) and isinstance(value, str) and value})
+        texts = output.get("page_texts")
+        if isinstance(texts, dict):
+            # A page read again (a phrase lookup, another fragment, a failed lookup) adds to what the model
+            # saw; it must not replace it. Run of 2026-11-12: three of five digest points were removed
+            # because their pages had been reopened with `find` and only the short fragment was kept.
+            for url, value in texts.items():
+                if isinstance(url, str) and isinstance(value, str):
+                    known = self._web_page_texts.get(url, "")
+                    self._web_page_texts[url] = known if value in known else (known + "\n" + value if known else value)
 
     @property
     def web_labels(self) -> dict[str, str]:

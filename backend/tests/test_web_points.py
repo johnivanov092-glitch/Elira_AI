@@ -367,6 +367,34 @@ def test_the_report_of_an_edit_survives_the_strict_web_check_of_a_mixed_task():
     assert "77 штук" not in decision.text      # a point no page and no changed file stands behind still goes
 
 
+def test_a_page_read_again_keeps_the_text_the_model_saw_first():
+    # Installed Elira, 2026-11-12 (weekly digest): five articles were read, three were reopened with `find`
+    # to look for the date; the later short text replaced the first one and three true points were removed.
+    evidence = RunEvidence()
+    evidence.record_tool_result(
+        tool_name="web_fetch", arguments={"urls": ["S1"], "mode": "deep"}, execution_status="ok",
+        output=evidence_output(ROYAL), text_result="", state_changed=False)
+    again = evidence_output(ROYAL)
+    again["page_texts"] = {ROYAL: "[1] [fetched: royal] ERROR: find phrase not found in extracted text"}
+    again["page_dates"] = {ROYAL: ""}
+    evidence.record_tool_result(
+        tool_name="web_fetch", arguments={"urls": ["S1"], "find": "11 октября 2026", "mode": "deep"},
+        execution_status="ok", output=again, text_result="", state_changed=False)
+    kept = evidence.web_page_texts[ROYAL]
+    assert "Токаев встретил высоких гостей" in kept and "find phrase not found" in kept
+    assert evidence.web_page_dates[ROYAL] == "2026-10-11"            # an empty date does not erase a known one
+    evidence.record_tool_result(                                      # the same text again is not doubled
+        tool_name="web_fetch", arguments={"urls": ["S1"], "mode": "deep"}, execution_status="ok",
+        output=evidence_output(ROYAL), text_result="", state_changed=False)
+    assert evidence.web_page_texts[ROYAL] == kept
+    answer = "- Король Филипп и королева Матильда прилетели в Астану, Токаев встретил их в аэропорту [1]"
+    decision = AnswerAcceptance().evaluate(
+        final_text=answer, raw_user_message="Найди в интернете новости о визите короля Бельгии в Астану",
+        pending_redirected_jobs=(), active_capability_groups=set(), task_outcome=TaskOutcome(),
+        run_evidence=evidence, code_input_epoch=0, quote_word_limit=None, step=5, run_id="reread")
+    assert decision.action == "accept" and "Король Филипп" in decision.text and decision.answer_status == "complete"
+
+
 def test_web_state_of_a_run_is_hidden_from_the_projects_git(tmp_path):
     import shutil
     import subprocess
