@@ -392,7 +392,8 @@ def test_a_reissued_package_replaces_the_earlier_record_of_the_same_pc(operator,
     first = service._read_job(operator["root"], REQUEST)
     service._save(descriptor, {"version": 1, "request_id": later, "name": "Factory label", "target_family": "workstation",
                                "new_generation": False, "device": DEVICE, "created": first["created"] + 0.001,
-                               "status": "complete", "exit_code": 0, "finished": time.time()})
+                               # Not time.time(): on Windows it can still equal the first record's clock tick.
+                               "status": "complete", "exit_code": 0, "finished": first["created"] + 0.002})
     write_json(request, {"name": "Factory label", "target_family": "workstation", "new_generation": False})
     write_json(result, {"status": "complete", "name": "Factory label", "peer": DEVICE, "archive": str(second),
                         "published": True, "support_ready": True, "target_family": "workstation"})
