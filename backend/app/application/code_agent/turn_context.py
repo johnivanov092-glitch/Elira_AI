@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,16 @@ from app.application.code_agent.task_skills import (
 
 
 logger = logging.getLogger(__name__)
+
+# The user's own words that the work will come again. "Каждый раз" alone is left out: it is how a bug
+# is described («каждый раз падает»), not a regular job.
+_REGULAR_WORK = re.compile(
+    r"(?<!\w)(?:регулярн\w+|ежедневн\w+|еженедельн\w+|ежемесячн\w+|"
+    r"кажд\w+\s+(?:день|утро|вечер|ночь|недел\w+|месяц\w*|квартал\w*|понедельник\w*|вторник\w*|сред\w|четверг\w*|"
+    r"пятниц\w|суббот\w|воскресень\w)|"
+    r"как\s+(?:\w+\s+)?обычно|как\s+в\s+прошл\w+\s+раз|всегда\s+так|(?:так|это)\s+кажд\w+\s+раз|"
+    r"regularly|every\s+(?:day|morning|evening|week|month)|as\s+usual)(?!\w)",
+    re.IGNORECASE)
 PromptBuilder = Callable[..., str]
 REQUEST_CONTEXT_ID = "request-context"
 
@@ -177,6 +188,7 @@ class TurnContext:
         self.root, self.working_dir, self.run_id = root, working_dir, run_id
         self.working_set = FileWorkingSet(root=root, working_dir=working_dir)
         self.script_hint_sent = False
+        self.regular_work_hint_sent = False
         # The turns before this run's request (and the summaries of still older ones).
         request = max((index for index, message in enumerate(messages)
                        if message.get("role") == "user" and not is_runtime_block(message)), default=len(messages))
@@ -258,9 +270,35 @@ class TurnContext:
         except ValueError:
             pass
         self.script_hint_sent = True
+        guide = " Как — навык skill-craft." if (task_skills.SKILLS_ROOT / "skill-craft" / "SKILL.md").is_file() else ""
         return (f"[Заметка Elira] Скрипт записан в папку задачи. Если он пригодится снова, сохрани его "
                 f"навыком: {task_skills.SKILLS_ROOT}\\<имя>\\ (SKILL.md с описанием и этот скрипт) — тогда в новом "
-                "чате он найдётся в каталоге навыков.")
+                "чате он найдётся в каталоге навыков." + guide)
+
+    def regular_work_hint(self, *, ok: bool) -> str:
+        """One note per run when the user's own words call the work regular.
+
+        Practice runs 2026-11-12: «каждое утро мне нужна сводка лога» was done with one-off commands in
+        three chats out of three, the agreed format lived nowhere and the next chats produced another
+        result; «мне регулярно нужна опись папки» became a skill and was right in every later chat.
+        The words of the user are the objective sign that a skill is needed. The note rides on the first
+        tool result (the prompt prefix stays as it was) and never blocks. Not in a Helpnet PC chat.
+        """
+        from app.application.code_agent import task_skills
+        from app.application.it_ops.helpnet_agent import device_for_root
+
+        if self.regular_work_hint_sent or not ok:
+            return ""
+        said = _REGULAR_WORK.search(self.raw_user_message or "")
+        if said is None or device_for_root(self.root):
+            return ""
+        self.regular_work_hint_sent = True
+        guide = task_skills.SKILLS_ROOT / "skill-craft" / "SKILL.md"
+        how = (f"заведи его по навыку skill-craft (read_file {guide})" if guide.is_file()
+               else f"заведи его: {task_skills.SKILLS_ROOT}\\<имя>\\ (SKILL.md с описанием и скрипт)")
+        return (f"[Заметка Elira] Пользователь назвал эту работу повторяющейся («{' '.join(said.group(0).split())}»). "
+                "В новом чате ты не вспомнишь её условия и формат. Найди в каталоге навык именно про эту работу и "
+                f"сделай задачу им; такого нет — {how} и выполни задачу его скриптом. Результат нужен в этом же ответе.")
 
     def _past_task_hints(self) -> str:
         """1-3 earlier tasks of this project, or of the chat sandbox for chats."""

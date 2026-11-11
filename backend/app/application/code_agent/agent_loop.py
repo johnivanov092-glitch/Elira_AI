@@ -1430,7 +1430,8 @@ def _stream_code_agent_core(
                 _read_page = (validated_read_page(tool_meta.get("read_page"))
                               if name == "read_file" and _tool_ok else None)
                 _page_text = text_result if _read_page is not None else ""
-                script_hint = turn_context.script_skill_hint(name=name, args=parsed_args, ok=_tool_ok)
+                script_hint = (turn_context.script_skill_hint(name=name, args=parsed_args, ok=_tool_ok)
+                               or turn_context.regular_work_hint(ok=_tool_ok))
                 if script_hint:
                     text_result += "\n\n" + script_hint
                     tool_meta["text"] = text_result
