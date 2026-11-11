@@ -31,6 +31,7 @@ def item(title: str, link: str, date: str, description: str = "", source: str = 
 PUBLISHER = rss(
     item("Тенге укрепился к доллару", "https://outlet.kz/a1", "Tue, 10 Nov 2026 09:00:00 +0500", "Курс &lt;b&gt;тенге&lt;/b&gt; вырос"),
     item("В Алматы открыли новую станцию метро", "https://outlet.kz/a2", "Mon, 09 Nov 2026 09:00:00 +0500"),
+    item("Казахстан и соседи договорились о воде", "https://outlet.kz/a3", "Sat, 07 Nov 2026 09:00:00 +0500"),
     item("Старый материал о тенге и долларе", "https://outlet.kz/old", "Thu, 01 Oct 2026 09:00:00 +0500"),
 )
 BING = rss(
@@ -89,10 +90,11 @@ def test_week_period_is_applied_on_real_dates_with_real_addresses_first():
 def test_a_region_publisher_answers_a_request_that_only_names_the_region():
     rows, _ = search_news_feeds("новости Казахстана", time_range="week", now=NOW,
                                 fetch=fake_fetch({"outlet.kz": PUBLISHER, "bing.com": rss()}))
-    assert [row["href"] for row in rows] == ["https://outlet.kz/a1", "https://outlet.kz/a2"]
+    # The item that names the country comes first although it is the oldest; the rest are implied by the outlet.
+    assert [row["href"] for row in rows] == ["https://outlet.kz/a3", "https://outlet.kz/a1", "https://outlet.kz/a2"]
     rows, _ = search_news_feeds("новости Казахстана", now=NOW,
                                 fetch=fake_fetch({"outlet.kz": PUBLISHER, "bing.com": rss()}))
-    assert len(rows) == 3 and "filter_time_range" not in rows[0]     # no period asked: nothing is cut or claimed
+    assert len(rows) == 4 and "filter_time_range" not in rows[0]     # no period asked: nothing is cut or claimed
 
 
 def test_one_failing_feed_is_reported_and_does_not_take_the_others_down():

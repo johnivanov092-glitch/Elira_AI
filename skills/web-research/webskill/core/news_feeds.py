@@ -71,9 +71,11 @@ def _match(terms: list[str], text: str, region: Iterable[str] = ()) -> float:
         return 1.0
     words = _WORD.findall(text.lower())
     region_stems = [_stem(word.lower()) for word in region]
-    found = sum(1 for term in terms
-                if any(word.startswith(term) for word in words)
-                or any(term.startswith(stem) or stem.startswith(term) for stem in region_stems))
+    # A word the item itself carries counts in full; one only implied by the publisher's region counts less,
+    # so a Kazakh outlet's world news stays below its items that name Kazakhstan.
+    found = sum(1.0 if any(word.startswith(term) for word in words)
+                else 0.7 if any(term.startswith(stem) or stem.startswith(term) for stem in region_stems) else 0.0
+                for term in terms)
     return found / len(terms)
 
 
