@@ -441,6 +441,16 @@ def _worker(root: Path, saved: dict) -> None:
 _RETIRED_NAME = "ПК с таким названием уже был подключён и полностью отозван. Для нового подключения отметьте «Новая выдача после полного отзыва»."
 
 
+def _result_peer(root: Path, saved: dict) -> str | None:
+    """The PC a finished issuance produced, or None while that is not known."""
+    try:
+        result = _result(root, saved["request_id"])
+    except support.Rejected:
+        return None
+    peer = result.get("peer") if result and result.get("status") == "complete" else None
+    return peer if isinstance(peer, str) and _DEVICE.fullmatch(peer) else None
+
+
 def _superseded_history(root: Path, saved: dict, current_device: str | None) -> bool:
     """A finished issuance of an earlier, fully revoked generation decides nothing about its successor.
 
@@ -452,12 +462,8 @@ def _superseded_history(root: Path, saved: dict, current_device: str | None) -> 
     worker = _ACTIVE.get(saved["request_id"])
     if worker and worker.is_alive():
         return False
-    try:
-        result = _result(root, saved["request_id"])
-    except support.Rejected:
-        return False
-    peer = result.get("peer") if result and result.get("status") == "complete" else None
-    if not isinstance(peer, str) or not _DEVICE.fullmatch(peer) or peer == current_device:
+    peer = _result_peer(root, saved)
+    if not peer or peer == current_device:
         return False
     state = support.enrollment_state(peer)
     if state.get("state") != "revoked" or state.get("vpn_removal") != "confirmed":
@@ -504,17 +510,27 @@ def issue_package(request_id: str, name: str | None, target_family: str, new_gen
                 raise support.Rejected(503, "Слишком много сохранённых заданий фабрики.")
             operation = _operation(root, name)
             prior_device = "client-" + operation["id"] if operation else None
+            same_name = []
             for path in jobs:
                 previous_id = path.name.removesuffix(".operator.json")
                 previous = _read_job(root, previous_id)
                 if previous["name"].casefold() == name.casefold():
-                    if _superseded_history(root, previous, prior_device):
-                        continue
-                    previous_status = package_status(previous_id)
-                    if previous_status.get("retired_complete") is True:
-                        continue  # The latest generation is fully revoked: the state check below gives the precise answer.
-                    if previous_status["status"] in {"running", "unconfirmed"}:
-                        raise support.Rejected(409, "Прежняя выдача этого ПК ещё выполняется или её исход неизвестен. Повтор не запущен.")
+                    same_name.append((previous_id, previous, _result_peer(root, previous)))
+            for previous_id, previous, peer in same_name:
+                if _superseded_history(root, previous, prior_device):
+                    continue
+                # An earlier issuance of a PC is replaced by its later finished re-issue: only the latest record of
+                # that PC is judged (Lab 11.11.2026: a re-issued package made the first record fail the archive check
+                # and block the name for good).
+                if peer and previous["status"] == "complete" and any(
+                        other_peer == peer and other["status"] == "complete" and other["created"] > previous["created"]
+                        for _, other, other_peer in same_name):
+                    continue
+                previous_status = package_status(previous_id)
+                if previous_status.get("retired_complete") is True:
+                    continue  # The latest generation is fully revoked: the state check below gives the precise answer.
+                if previous_status["status"] in {"running", "unconfirmed"}:
+                    raise support.Rejected(409, "Прежняя выдача этого ПК ещё выполняется или её исход неизвестен. Повтор не запущен.")
             if device and prior_device != device:
                 binding = factory.inventory().get(device)
                 if binding and binding.get("legacy") and operation is None:

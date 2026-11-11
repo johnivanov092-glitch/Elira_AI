@@ -378,6 +378,34 @@ def test_history_of_a_revoked_generation_does_not_block_packages_for_its_success
     assert len(operator["launched"]) == 2
 
 
+def test_a_reissued_package_replaces_the_earlier_record_of_the_same_pc(operator, monkeypatch):
+    archive, _ = retired_complete(operator, monkeypatch)
+    # Before the PC was revoked its package had been issued again: the factory now names revision 2.
+    later = "5" * 32
+    index = hashlib.sha256(b"factory label").hexdigest()
+    ledger = operator["root"] / "secrets/wireguard/enrollment" / (index + ".json")
+    second = archive.with_name("Helpnet-Factory label-r2-Windows-x64.zip")
+    second.write_bytes(b"inert reissued archive")
+    write_json(ledger, {**json.loads(ledger.read_text()), "package_revision": 2, "archive": str(second),
+                        "archive_sha256": hashlib.sha256(second.read_bytes()).hexdigest()})
+    descriptor, request, result = service._job_paths(operator["root"], later)
+    first = service._read_job(operator["root"], REQUEST)
+    service._save(descriptor, {"version": 1, "request_id": later, "name": "Factory label", "target_family": "workstation",
+                               "new_generation": False, "device": DEVICE, "created": first["created"] + 0.001,
+                               "status": "complete", "exit_code": 0, "finished": time.time()})
+    write_json(request, {"name": "Factory label", "target_family": "workstation", "new_generation": False})
+    write_json(result, {"status": "complete", "name": "Factory label", "peer": DEVICE, "archive": str(second),
+                        "published": True, "support_ready": True, "target_family": "workstation"})
+    earlier = status(operator).json()
+    assert earlier["status"] == "unconfirmed" and "retired_complete" not in earlier   # its archive is no longer current
+    assert status(operator, later).json()["retired_complete"] is True
+    refused = issue(operator, "2" * 32)
+    assert refused.status_code == 409 and "Новая выдача после полного отзыва" in refused.json()["detail"]
+    result = issue(operator, "3" * 32, new_generation=True)
+    assert result.status_code == 202, result.text
+    assert len(operator["launched"]) == 2
+
+
 def test_an_unfinished_earlier_issuance_still_blocks_the_name(operator, monkeypatch):
     retired_complete(operator, monkeypatch)
     descriptor, _, _ = service._job_paths(operator["root"], REQUEST)
