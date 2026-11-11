@@ -123,6 +123,23 @@ def test_invented_address_is_refused_without_a_request(tmp_path: Path, fake_skil
     assert "Не составляй адреса сам" in result["text"] and calls == []
 
 
+def test_registries_and_official_documentation_open_by_a_composed_address(tmp_path: Path, fake_skill):
+    # John 2026-11-12: «да» — pypi.org, docs.python.org and the like open directly. Practice runs 11–12.11:
+    # the right addresses were refused, the version came through curl and the strict web check dropped it.
+    calls, responses = fake_skill
+    responses["fetch"] = lambda urls: {"ok": True, "text": "".join(f"[fetched: {u}]\nтекст\n" for u in urls),
+                                       "pages": [_page(u) for u in urls],
+                                       "sources": [{"url": u, "status": "excerpt"} for u in urls]}
+    pypi, pep, docs = ("https://pypi.org/pypi/pytest/json", "https://peps.python.org/pep-0604/",
+                       "https://www.Docs.Python.org/3/library/json.html")
+    opened = _web.tool_web_fetch(tmp_path, urls=[pypi, pep, docs, "https://pytest-cov.readthedocs.io/en/latest/"])
+    assert opened["ok"] is True and opened["page_numbers"][pypi] == 1 and len(opened["page_numbers"]) == 4
+    # every other site keeps the rule, and a look-alike host is not a reference host
+    mixed = _web.tool_web_fetch(tmp_path, urls=[INVENTED, "https://pypi.org.example.com/project/x/", "ftp://pypi.org/x"])
+    assert mixed["ok"] is False and mixed["error"] == "url_not_from_sources" and len(mixed["refused_urls"]) == 3
+    assert [urls for action, urls in calls if action == "fetch"] == [[pypi, pep, docs, "https://pytest-cov.readthedocs.io/en/latest/"]]
+
+
 def test_search_results_page_links_and_user_urls_open(tmp_path: Path, fake_skill):
     calls, responses = fake_skill
     responses["search"] = {"ok": True, "text": "Found", "sources": [{"url": READ, "status": "discovered"}]}

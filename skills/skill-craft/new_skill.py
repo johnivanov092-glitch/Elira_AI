@@ -59,9 +59,23 @@ def run(source: str, target: str) -> int:
     raise NotImplementedError("напиши работу навыка")
 
 
+def same(name: str, got, expected) -> bool:
+    """Сравнение в самопроверке: при расхождении печатает, что ожидалось и что получилось."""
+    if got == expected:
+        return True
+    print(f"НЕ СОВПАЛО — {name}\\n  ожидалось: {expected!r}\\n  получилось: {got!r}")
+    return False
+
+
 def selftest() -> int:
-    """Маленький встроенный пример с известным ответом: 0 — верно, 1 — нет."""
+    """Маленький встроенный пример с известным ответом: 0 — верно, 1 — нет.
+
+    Каждый случай сравнивай через same(...): молчаливый код 1 не говорит, что именно не так.
+    """
+    ok = True
+    # ok &= same("обычный случай", <что получилось>, <что ожидалось>)
     raise NotImplementedError("напиши самопроверку")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

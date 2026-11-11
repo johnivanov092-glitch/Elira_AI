@@ -159,6 +159,29 @@ def _keep_state_out_of_git(project_root: Path) -> None:
         pass  # a read-only folder: the search itself reports what it cannot write
 
 
+# John 2026-11-12: package registries and official documentation open directly. Their addresses follow
+# a known scheme (pypi.org/project/<name>/, docs.python.org/3/library/<module>.html), so composing one is
+# normal work, not an invented source; every other site still opens only from search results, read pages
+# and the user's messages. Extend the list here.
+_REFERENCE_HOSTS = frozenset({
+    "pypi.org", "registry.npmjs.org", "npmjs.com", "crates.io", "docs.rs", "nuget.org", "pkg.go.dev",
+    "central.sonatype.com", "packagist.org", "rubygems.org", "hub.docker.com",
+    "docs.python.org", "peps.python.org", "packaging.python.org", "doc.rust-lang.org", "nodejs.org",
+    "developer.mozilla.org", "learn.microsoft.com", "go.dev", "docs.docker.com", "kubernetes.io",
+    "git-scm.com", "postgresql.org", "sqlite.org", "nginx.org",
+})
+_REFERENCE_SUFFIXES = (".readthedocs.io",)
+
+
+def _reference_host(url: str) -> bool:
+    try:
+        parts = urlsplit(str(url).strip())
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower().removeprefix("www.")
+    return parts.scheme in {"http", "https"} and (host in _REFERENCE_HOSTS or host.endswith(_REFERENCE_SUFFIXES))
+
+
 def _page_key(url: str) -> str:
     """Same page despite http/https, www, case of host or a trailing slash."""
     try:
@@ -317,6 +340,9 @@ def tool_web_fetch(project_root: Path, *, urls: list[str], find: str = "",
             (requested if target else unknown_refs).append(target or item.strip())
         else:
             requested.append(item.strip())
+    for url in requested:
+        if _reference_host(url):       # a registry or official documentation: its addresses may be composed
+            _allow(ledger, url)
     refused = [url for url in requested if _page_key(url) not in ledger["allowed"]]
     permitted = list(dict.fromkeys(url for url in requested if url not in refused))
     refusal = ""
