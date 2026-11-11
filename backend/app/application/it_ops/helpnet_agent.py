@@ -166,6 +166,12 @@ def transcript(device: str) -> dict:
             request = journal.state.get("request") or {}
             if not isinstance(request, dict):
                 raise ValueError("invalid journal request")
+            if not request and not journal.state.get("project_root"):
+                # Bound to this chat, but never started: refused or stopped while another run was writing
+                # (11.11.2026: nine such runs made the whole chat history of a PC answer 403). The journal holds
+                # no request and no work — nothing to show and nothing that could belong to another PC.
+                runs.append(projected)
+                continue
             project_root = request.get("project_root") or journal.state.get("project_root") or "."
             if not isinstance(project_root, str):
                 raise ValueError("invalid journal project root")

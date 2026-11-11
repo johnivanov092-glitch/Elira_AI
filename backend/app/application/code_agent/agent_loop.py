@@ -135,6 +135,9 @@ logger = logging.getLogger(__name__)
 # Trusted resource bindings travel in runtime_context. Internal `_runtime_*`
 # fields must never appear in public arguments or accept model-supplied values.
 _RUNTIME_ARGUMENT_PREFIX = "_runtime_"
+# How long a run waits for the one running before it (the runtime writes one run at a time), and how often it looks.
+_WRITE_QUEUE_SECONDS = 1800.0
+_WRITE_QUEUE_POLL_SECONDS = 2.0
 
 
 def _without_runtime_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1753,7 +1756,20 @@ def stream_code_agent(
             yield resume_event
         else:
             capabilities = discover_capabilities(model=model, tools=list(initial_tools))
-            journal.start(request, capabilities)
+            # John 2026-11-11: a run that arrives while another one is writing waits its turn instead of being
+            # refused (several PC chats given tasks one after another). The wait is visible as heartbeats, ends
+            # on Stop, and is bounded; start() takes nothing before the shared lock, so it is safe to repeat.
+            queued_since = time.monotonic()
+            while True:
+                try:
+                    journal.start(request, capabilities)
+                    break
+                except RuntimeError as exc:
+                    if ("another write run is active" not in str(exc) or session_cancel_requested(rid)
+                            or time.monotonic() - queued_since >= _WRITE_QUEUE_SECONDS):
+                        raise
+                yield {"type": "heartbeat", "phase": "queued"}
+                time.sleep(_WRITE_QUEUE_POLL_SECONDS)
             for missing in capabilities.get("missing", []):
                 journal.append_event({
                     "type": "missing_capability",

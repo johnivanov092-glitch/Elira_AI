@@ -226,3 +226,64 @@ def test_a_pc_action_before_a_pause_counts_after_resume():
     fresh = AnswerAcceptance().evaluate(**arguments)
     assert fresh.action == "retry" and fresh.reason == "device_action" and "ssh_run_ps" in fresh.correction
     assert [message["role"] for message in fresh.messages] == ["user"] and len(fresh.messages) == 1
+
+
+def test_chat_history_survives_a_run_that_never_started(pc_chat):
+    """A run bound to the chat but refused or stopped before it started leaves only the chat link in its journal."""
+    healthy_turn(1, "Первый вопрос: узнай имя ПК")
+    helpnet_agent.prepare(run_id(2), DEVICE, "Второй вопрос, прогон так и не начался")
+    support.finish_agent_run(run_id(2), DEVICE)
+    shown = helpnet_agent.transcript(DEVICE)
+    by_run = {row["run_id"]: row for row in shown["runs"]}
+    assert by_run[run_id(1)]["available"] is True and by_run[run_id(1)]["events"]
+    assert by_run[run_id(2)]["available"] is False and by_run[run_id(2)]["events"] == []
+
+
+def test_a_run_waits_for_the_one_before_it(pc_chat, tmp_path, monkeypatch):
+    """The runtime writes one run at a time; the next one is queued (heartbeats), not refused."""
+    monkeypatch.setattr(agent_loop, "_WRITE_QUEUE_POLL_SECONDS", 0.01)
+    first = RunJournal(run_id(50))
+    project = tmp_path / "other-project"
+    project.mkdir()
+    first.start({"project_root": str(project), "user_message": "долгий прогон"}, {})
+    calls = []
+
+    def chat(**kwargs):
+        calls.append(True)
+        return pc_tool_call() if len(calls) == 1 else {"message": {"content": "Имя ПК: PC-A", "tool_calls": []}}
+
+    prepared = helpnet_agent.prepare(run_id(51), DEVICE, "Узнай имя ПК")
+    stream = helpnet_agent.track_stream(agent_loop.stream_code_agent(
+        user_message="Узнай имя ПК", project_root=Path(prepared["project_root"]), session_id=prepared["session_id"],
+        conversation_history=prepared["conversation_history"], history_run_id=prepared["history_run_id"],
+        run_id=run_id(51), chat_fn=chat, auto_remember=False, permission_mode="bypass"), run_id(51), DEVICE)
+    waiting = [next(stream) for _ in range(3)]
+    assert all(event == {"type": "heartbeat", "phase": "queued"} for event in waiting) and not calls
+    first.finish()
+    first.release()
+    events = list(stream)
+    assert events[-1]["type"] == "done" and events[-1]["ok"] is True
+    assert final_text(events) == "Имя ПК: PC-A" and pc_chat == [(DEVICE, "powershell", {"script": "hostname"})]
+
+
+def test_a_queued_run_gives_up_after_the_limit(pc_chat, tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_loop, "_WRITE_QUEUE_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(agent_loop, "_WRITE_QUEUE_SECONDS", 0.05)
+    first = RunJournal(run_id(60))
+    project = tmp_path / "other-project"
+    project.mkdir()
+    first.start({"project_root": str(project), "user_message": "долгий прогон"}, {})
+    try:
+        prepared = helpnet_agent.prepare(run_id(61), DEVICE, "Узнай имя ПК")
+        events = list(helpnet_agent.track_stream(agent_loop.stream_code_agent(
+            user_message="Узнай имя ПК", project_root=Path(prepared["project_root"]), session_id=prepared["session_id"],
+            conversation_history=prepared["conversation_history"], run_id=run_id(61),
+            chat_fn=lambda **kwargs: pytest.fail("the model must not be called"), auto_remember=False,
+            permission_mode="bypass"), run_id(61), DEVICE))
+    finally:
+        first.finish()
+        first.release()
+    assert events[-1]["type"] == "done" and events[-1]["ok"] is False
+    assert "another write run is active" in str(events[-1].get("error"))
+    # The chat stays readable after the refusal.
+    assert helpnet_agent.transcript(DEVICE)["runs"][-1]["available"] is False
