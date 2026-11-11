@@ -15,6 +15,10 @@ THREAD = "https://old.reddit.com/r/worldwarzthegame/comments/1jw980q/fastest_way
     (THREAD + "?solution=abc&js_challenge=1&jsc_token=t", "Loading", "проверки от ботов"),
     (THREAD, "Just a moment... Enable JavaScript and cookies to continue", "проверки от ботов"),
     (THREAD, "Проверка, что вы не робот", "проверки от ботов"),
+    # pypi.org, 2026-11-12: this stub was kept as a read page and spent the only quick reading round
+    ("https://pypi.org/project/pytest/", "Client Challenge URL: https://pypi.org/project/pytest/ A required part of "
+     "this site couldn’t load. This may be due to a browser extension, network issues, or browser settings.",
+     "проверки от ботов"),
 ])
 def test_walls_are_recognised(final_url, text, reason):
     result = PageFetchResult(text=text, final_url=final_url, status_code=200)

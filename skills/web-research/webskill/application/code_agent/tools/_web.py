@@ -586,7 +586,9 @@ _CHALLENGE_TEXT = re.compile(
     r"verify you are (?:a )?human|checking (?:if the site connection is secure|your browser)|"
     r"please wait for verification|just a moment\.\.\.|enable javascript and cookies to continue|"
     r"attention required!|access denied|you have been blocked|проверка, что вы не робот|"
-    r"подтвердите, что вы не робот", re.I)
+    r"подтвердите, что вы не робот|"
+    # pypi.org behind Fastly, 2026-11-12: the stub was stored as a read page and spent the quick round
+    r"client challenge|a required part of this site couldn.t load", re.I)
 _WALL_TEXT_LIMIT = 2500
 
 

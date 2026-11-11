@@ -25,6 +25,29 @@ _PAGE_DEADLINE = contextvars.ContextVar('web_page_deadline', default=None)
 _STOP = "Лимит времени исследования 60 с исчерпан — отвечай по прочитанному и отметь непроверенное."
 _WARN = "Прошло 30 с: заверши по прочитанному, перечисли, что не проверено."
 _FIND_LIMIT = {"quick": 2, "deep": 6}  # phrase lookups on pages already read, per run
+# John 2026-11-12: a package registry or official documentation read by its direct address does not spend
+# the reading round — up to two such pages in a run (in a lookup, when the web is a reference for the work).
+# Practice run 12.11: the one quick round went to a bot-check stub of pypi.org and the address with the real
+# data was refused. The hosts are the ones Elira lets through without search (tools/_web.py); keep them equal.
+_REFERENCE_READS = 2
+_REFERENCE_HOSTS = frozenset({
+    "pypi.org", "registry.npmjs.org", "npmjs.com", "crates.io", "docs.rs", "nuget.org", "pkg.go.dev",
+    "central.sonatype.com", "packagist.org", "rubygems.org", "hub.docker.com",
+    "docs.python.org", "peps.python.org", "packaging.python.org", "doc.rust-lang.org", "nodejs.org",
+    "developer.mozilla.org", "learn.microsoft.com", "go.dev", "docs.docker.com", "kubernetes.io",
+    "git-scm.com", "postgresql.org", "sqlite.org", "nginx.org",
+})
+_REFERENCE_SUFFIXES = (".readthedocs.io",)
+
+
+def _reference_host(url: str) -> bool:
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(str(url).strip())
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower().removeprefix("www.")
+    return parts.scheme in {"http", "https"} and (host in _REFERENCE_HOSTS or host.endswith(_REFERENCE_SUFFIXES))
 # Added to a budget refusal when the web is only a reference in the task.
 _LOOKUP_NOTE = (" В этой задаче веб — справка: продолжай работу инструментами. Следующее обращение "
                 "к документации после шага без веба получит новый лимит.")
@@ -164,10 +187,18 @@ def execute(action: str, args, operation: Callable[[], dict]) -> dict:
             allowed_rounds = 2 if quick_replacement else 1 if mode == "quick" else 3
             # Only quick replacement excludes unavailable pages from its site
             # count. Deep research keeps the approved cap of 20 attempted URLs.
-            used_sites = len(state.get("read_urls", [])) if mode == "quick" else len(state["urls"])
-            if new and (state["fetches"] >= allowed_rounds
-                        or used_sites + len(new) > (3 if mode == "quick" else 20)):
+            reference = state.setdefault("reference_urls", [])
+            used_sites = (len([url for url in state.get("read_urls", []) if url not in reference])
+                          if mode == "quick" else len(state["urls"]))
+            over = bool(new) and (state["fetches"] >= allowed_rounds
+                                  or used_sites + len(new) > (3 if mode == "quick" else 20))
+            direct = (over and all(_reference_host(url) for url in new)
+                      and len(reference) + len(new) <= _REFERENCE_READS)
+            if over and not direct:
                 error, hint = "web_site_budget", "Бюджет чтения исчерпан — отвечай по прочитанному и отметь пробелы."
+            elif direct:
+                reference.extend(new)                # a reference page: the reading round is not spent
+                state["urls"].extend(new)
             elif new:
                 state["fetches"] += 1
                 state["urls"].extend(new)
@@ -215,6 +246,10 @@ def execute(action: str, args, operation: Callable[[], dict]) -> dict:
             budget += " Отвечай по прочитанному."
         elif not searches_left:
             budget += " Новый поиск не пройдёт: читай найденное."
+        direct_left = max(0, _REFERENCE_READS - len(state.get("reference_urls", [])))
+        if not reads_left and direct_left:
+            budget += (f" Реестр пакетов или официальную документацию ещё можно открыть по прямому адресу: "
+                       f"страниц {direct_left}.")
         text = text.rstrip() + "\n\n" + budget
     from webskill.context import WEB_TOOL_RESULT_LLM_LIMIT
     cache_notice = "\n".join(notes)

@@ -575,3 +575,42 @@ def test_run_that_only_searches_keeps_the_run_wide_window_at_any_step(monkeypatc
     late = research.execute("search", args(step=40), operation)
     assert late["error"] == "web_time_budget" and operation.call_count == 1
     assert "lookup" not in late["web_research"] and "веб — справка" not in late["text"]
+
+
+def _read(urls):
+    return lambda: {"ok": True, "text": "read", "pages": [{"url": url, "ok": True} for url in urls]}
+
+
+def test_a_registry_or_official_documentation_by_its_address_does_not_spend_the_quick_round():
+    # John 2026-11-12: «да ок». Practice run 12.11: the one quick round went to a search result and the
+    # direct address with the real data (pypi.org/pypi/pytest/json) was refused by the budget.
+    first = research.execute("fetch", args(mode="quick", urls=["https://example.org/article"]), _read(["https://example.org/article"]))
+    assert first["ok"] and "чтений 0" in first["text"]
+    assert "можно открыть по прямому адресу: страниц 2" in first["text"]          # the model is told what is left
+    pypi, pep, docs = "https://pypi.org/pypi/pytest/json", "https://peps.python.org/pep-0604/", "https://docs.python.org/3/library/json.html"
+    direct = research.execute("fetch", args(urls=[pypi]), _read([pypi]))
+    assert direct["ok"] and direct["web_research"]["read_rounds"] == 1            # the round was not spent again
+    research.reset()                                                              # the count survives the next skill process
+    assert research.execute("fetch", args(urls=[pep]), _read([pep]))["ok"]
+    third = research.execute("fetch", args(urls=[docs]), _read([docs]))
+    assert third["error"] == "web_site_budget"                                    # two such pages, not more
+    other = research.execute("fetch", args(urls=["https://example.org/second"]), _read(["https://example.org/second"]))
+    assert other["error"] == "web_site_budget"                                    # every other site keeps the limit
+
+
+def test_reference_pages_read_within_the_round_are_ordinary_pages():
+    pypi = "https://pypi.org/project/pytest/"
+    mixed = research.execute("fetch", args(mode="quick", urls=[pypi, "https://example.org/a"]), _read([pypi, "https://example.org/a"]))
+    assert mixed["ok"] and mixed["web_research"]["read_rounds"] == 1
+    # after the round a batch with an ordinary site in it is still refused as a whole
+    refused = research.execute("fetch", args(urls=["https://docs.python.org/3/", "https://example.org/b"]), _read([]))
+    assert refused["error"] == "web_site_budget"
+
+
+def test_the_skill_and_elira_name_the_same_reference_hosts():
+    from app.application.code_agent.tools import _web as elira_web
+    assert research._REFERENCE_HOSTS == elira_web._REFERENCE_HOSTS
+    assert research._REFERENCE_SUFFIXES == elira_web._REFERENCE_SUFFIXES
+    for url in ("https://pypi.org/pypi/pytest/json", "https://www.docs.python.org/3/", "https://x.readthedocs.io/en/latest/",
+                "https://pypi.org.example.com/x", "ftp://pypi.org/x", "https://example.org/"):
+        assert research._reference_host(url) == elira_web._reference_host(url), url
