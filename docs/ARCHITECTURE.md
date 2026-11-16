@@ -172,7 +172,10 @@ Deletion asks the operator in every mode, bypass included (John 2026-11-16): the
 sign is searched in the whole command text of `run_bash`, `run_server`, `ssh_run`
 and `ssh_run_ps` (also a script the same run wrote, matched by its whole name; a file
 without a suffix only with `#!`), its SQL signs (`DROP TABLE/DATABASE`, `TRUNCATE
-TABLE`, `DELETE FROM`) also in the string arguments of a changing MCP call, the card says what will be
+TABLE`, `DELETE FROM`) also in the string arguments of a changing MCP call; a DELETE
+request to a web service too (`http_api` with method DELETE, `curl -X/--request DELETE`,
+`Invoke-RestMethod`/`Invoke-WebRequest -Method Delete`, `web.py http --method DELETE`,
+`wget --method=DELETE`; John 2026-11-16, the command forms are Claude's reading), the card says what will be
 deleted, and «Нет» is an ordinary refusal the model receives. In Telegram the
 card comes to the owner's chat and his next text answers it.
 

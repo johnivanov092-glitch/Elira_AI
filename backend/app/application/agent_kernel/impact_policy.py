@@ -185,6 +185,12 @@ _DELETION_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\brobocopy(?:\.exe)?\b" + _SEGMENT_END + r"\s/(?:mir|purge)\b",
     r"\brsync\b" + _SEGMENT_END + r"\s--delete(?:-\w+)?\b",
     r"(?<![\w.$\-])format(?:\.com)?\s+[a-z]:",
+    # John 2026-11-16: a DELETE request to a web service is deletion too. The command
+    # forms are Claude's reading (marked so in Atlas); `web.py http` is the web-research
+    # skill's own HTTP command, the way Elira sends a request today.
+    r"\bcurl(?:\.exe)?\b" + _SEGMENT_END + r"(?:-X\s*|--request(?:\s+|=))['\"]?delete\b",
+    r"\b(?:invoke-restmethod|invoke-webrequest|irm|iwr)\b[^\n;|]*?-method\s*:?\s*['\"]?delete\b",
+    r"\b(?:http|wget)\b" + _SEGMENT_END + r"--method(?:\s+|=)['\"]?delete\b",
 ))
 # `diskpart` reads its `clean` from a script or stdin: both words in one text.
 _DISKPART = re.compile(r"\bdiskpart\b", re.IGNORECASE)
@@ -414,6 +420,12 @@ def deletion_for_tool_call(
     arguments are searched for the SQL signs only.
     """
     name = str(tool_name or "").strip()
+    payload = args if isinstance(args, dict) else {}
+    if name == "http_api":
+        # John 2026-11-16: «Да, спрашивать» — a DELETE request to a web service.
+        method = str(payload.get("method") or "GET").strip().upper()
+        url = str(payload.get("url") or payload.get("endpoint") or "").strip()
+        return (f"DELETE {url}".strip(),) if method == "DELETE" else ()
     if name == "mcp" or "__" in name:
         found: list[str] = []
         for text in _string_values(args if isinstance(args, dict) else {}):

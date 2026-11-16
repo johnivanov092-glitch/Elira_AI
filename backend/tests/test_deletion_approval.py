@@ -275,6 +275,50 @@ def test_the_script_memory_keeps_only_recent_runs():
     assert written_deletion_scripts(f"bounded-{executor._WRITTEN_SCRIPT_RUNS + 2}") == {"x.sh": ("rm -rf /tmp/a",)}
 
 
+# John 2026-11-16: «Да, спрашивать» — a DELETE request to a web service is deletion too.
+@pytest.mark.parametrize("method,asks", [("DELETE", True), ("delete", True), ("Delete", True),
+                                         ("GET", False), ("POST", False), ("PUT", False), ("PATCH", False)])
+def test_http_api_delete_asks_in_bypass_other_methods_run(method, asks):
+    request = _request("http_api", {"method": method, "url": "https://api.example/items/7"})
+    assert permission_mode_auto_approves(request) is (not asks)
+
+
+def test_the_http_api_card_shows_the_method_and_the_address():
+    result = execute_tool(_request("http_api", {"method": "delete", "url": "https://api.example/items/7"}),
+                          lambda *a: pytest.fail("sent"))
+    assert result.status == "waiting_approval"
+    assert "http_api удалит: DELETE https://api.example/items/7" in result.output["request"]["message"]
+
+
+@pytest.mark.parametrize("command", [
+    "curl -X DELETE https://api.example/items/7",
+    "curl --request DELETE https://api.example/items/7",
+    "curl -XDELETE https://api.example/items/7",
+    "curl --request=DELETE https://api.example/items/7",
+    "curl -s https://api.example/items/7 -X \"DELETE\" -H \"Authorization: Bearer x\"",
+    "Invoke-RestMethod -Uri https://api.example/items/7 -Method Delete",
+    "Invoke-WebRequest https://api.example/items/7 -Method:DELETE",
+    "powershell -NoProfile -Command \"irm https://api.example/items/7 -Method delete\"",
+    # The web-research skill's own HTTP command (Claude's reading of the same decision).
+    "python skills\\web-research\\web.py http --url https://api.example/items/7 --method DELETE",
+    "wget --method=DELETE https://api.example/items/7",
+])
+def test_a_delete_request_from_the_command_line_asks(command):
+    assert permission_mode_auto_approves(_request("run_bash", {"command": command})) is False
+    assert permission_mode_auto_approves(_request("ssh_run", {"host": "srv", "command": command})) is False
+
+
+@pytest.mark.parametrize("command", [
+    "curl -X POST https://api.example/items -d \"{}\"",
+    "curl https://example.com/how-to-delete-account",
+    "Invoke-RestMethod -Method Get https://api.example/items",
+    "Invoke-WebRequest https://api.example/items -Method Post",
+    "python skills\\web-research\\web.py http --url https://api.example/items --method GET",
+])
+def test_other_requests_run_at_once(command):
+    assert permission_mode_auto_approves(_request("run_bash", {"command": command})) is True
+
+
 def _reply(content: str = "", calls: list | None = None) -> dict:
     return {"message": {"content": content, "tool_calls": calls or []}}
 
@@ -283,7 +327,11 @@ def _call(name: str, **arguments) -> dict:
     return {"id": "call-1", "function": {"name": name, "arguments": arguments}}
 
 
-def test_a_refusal_does_not_end_the_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize("command", [
+    "Remove-Item C:\\Temp\\elira-test-absent.txt",
+    "curl -X DELETE https://api.example/items/elira-test-absent",
+])
+def test_a_refusal_does_not_end_the_run(tmp_path, monkeypatch, command):
     monkeypatch.setenv("ELIRA_AGENT_RUNS_DIR", str(tmp_path / "runs"))
     seen = []
 
@@ -292,7 +340,7 @@ def test_a_refusal_does_not_end_the_run(tmp_path, monkeypatch):
             return _reply("Summary")
         seen.append(deepcopy(kwargs["messages"]))
         if len(seen) == 1:
-            return _reply(calls=[_call("run_bash", command="Remove-Item C:\\Temp\\elira-test-absent.txt")])
+            return _reply(calls=[_call("run_bash", command=command)])
         return _reply("Удалять не стала: вы отказали. Файл на месте.")
 
     events = []
@@ -302,7 +350,7 @@ def test_a_refusal_does_not_end_the_run(tmp_path, monkeypatch):
     ):
         events.append(event)
         if event["type"] == "workflow_request":
-            assert "Remove-Item C:\\Temp\\elira-test-absent.txt" in event["request"]["message"]
+            assert command in event["request"]["message"]
             assert agent_loop.submit_workflow_response(event["response_id"], "decline", {})
 
     assert [event["type"] for event in events].count("workflow_request") == 1
