@@ -233,16 +233,24 @@ def attach_index() -> dict[str, list[str]]:
     return index
 
 
-def skill_for_path(path: Any) -> str | None:
-    """The skill whose SKILL.md this path is, or None."""
+def _skill_folder(path: Any) -> Path | None:
+    """The folder of the skill whose SKILL.md this path is: data/skills/<name>, or data/skills/_<group>/<name>
+    for a skill kept in a group (one catalog line for a rare group, John 2026-11-16)."""
     try:
         candidate = Path(str(path)).resolve()
     except (OSError, ValueError, TypeError):
         return None
-    if candidate.name != "SKILL.md" or candidate.parent.parent != SKILLS_ROOT.resolve():
+    folder, root = candidate.parent, SKILLS_ROOT.resolve()
+    in_group = folder.parent.parent == root and folder.parent.name.startswith("_")
+    if candidate.name != "SKILL.md" or not (folder.parent == root or in_group) or not _NAME.fullmatch(folder.name):
         return None
-    name = candidate.parent.name
-    return name if _NAME.fullmatch(name) else None
+    return folder
+
+
+def skill_for_path(path: Any) -> str | None:
+    """The skill whose SKILL.md this path is, or None."""
+    folder = _skill_folder(path)
+    return folder.name if folder is not None else None
 
 
 def catalog_context() -> str:
@@ -297,10 +305,10 @@ class SkillContext:
 
     def activate_path(self, path: Any) -> bool:
         """Pin the SKILL.md at `path` if it is a skill in data/skills."""
-        name = skill_for_path(path)
-        if name is None:
+        folder = _skill_folder(path)
+        if folder is None:
             return False
-        return self.activate(read_package(name, SKILLS_ROOT / name), READ_REASON, refresh=True)
+        return self.activate(read_package(folder.name, folder), READ_REASON, refresh=True)
 
     def attach(self, condition: str, names: list[str]) -> tuple[list[str], list[dict[str, str]]]:
         """Pin the skills `names` that declared `condition` (plan О3, John 2026-11-16).

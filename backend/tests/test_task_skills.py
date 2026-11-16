@@ -120,6 +120,28 @@ def test_reading_or_editing_skill_md_pins_it_and_refreshes_the_pin(data, tmp_pat
     assert context.snapshots()[0]["content"].endswith("Новое правило.")
 
 
+def test_a_skill_read_from_a_group_folder_is_pinned_too(data):
+    """16.11.2026: a skill kept in data/skills/_<group> was read but never pinned — no skills_changed."""
+    root = skills.ensure_skills_root()
+    folder = root / "_mcp" / "demo-mcp"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: demo-mcp\ndescription: Демо\n---\nЗапусти сервер.\n",
+                                     encoding="utf-8", newline="\n")
+    context = skills.SkillContext()
+
+    assert skills.skill_for_path(folder / "SKILL.md") == "demo-mcp"
+    assert context.activate_path(folder / "SKILL.md") is True and context.has_read_skill()
+    pinned = context.snapshots()[0]
+    assert pinned["name"] == "demo-mcp" and pinned["directory"] == str(folder)
+    deeper = root / "_mcp" / "demo-mcp" / "inner"
+    deeper.mkdir()
+    (deeper / "SKILL.md").write_text((folder / "SKILL.md").read_text(encoding="utf-8"), encoding="utf-8")
+    assert skills.skill_for_path(deeper / "SKILL.md") is None  # only <root>/_<group>/<name>/SKILL.md
+    plain = root / "plain" / "demo-mcp"
+    plain.mkdir(parents=True)
+    assert skills.skill_for_path(plain / "SKILL.md") is None  # a folder without "_" is not a group
+
+
 @pytest.mark.parametrize("summary_ok", [True, False])
 def test_pinned_skill_survives_repeated_compaction(data, summary_ok):
     from app.application.context.compaction import maybe_compact
