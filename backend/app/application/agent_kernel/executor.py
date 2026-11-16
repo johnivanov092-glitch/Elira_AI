@@ -126,7 +126,7 @@ def _remember_written_script(request: ToolExecutionRequest, raw: dict[str, Any])
         content = str(request.args.get("content") or request.args.get("new") or "")
     from app.application.agent_kernel.impact_policy import deletion_fragments
 
-    if not suffix and not partial and not content.lstrip("﻿").startswith("#!"):
+    if not suffix and not partial and not content.lstrip("\ufeff").startswith("#!"):
         fragments: tuple[str, ...] = ()           # not a script: a Dockerfile, a note
     else:
         fragments = deletion_fragments(content)

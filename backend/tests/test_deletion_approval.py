@@ -226,6 +226,17 @@ def test_a_written_file_is_a_script_by_its_whole_name_and_a_shebang():
         assert permission_mode_auto_approves(_request("run_bash", {"command": command}, run_id=run)) is False, command
 
 
+def test_a_script_without_a_suffix_that_starts_with_a_bom_and_a_shebang_counts():
+    run = "run-bom-" + "3" * 8
+    content = "\ufeff#!/bin/sh\nrm -rf /var/tmp/x\n"   # written by a Windows editor
+    assert content.startswith(chr(0xFEFF) + "#!")
+    execute_tool(_request("ssh_write", {"host": "srv", "path": "/tmp/purge", "content": content}, run_id=run),
+                 lambda name, args: {"ok": True, "text": "written"})
+    assert set(written_deletion_scripts(run)) == {"purge"}
+    assert permission_mode_auto_approves(_request("ssh_run", {"host": "srv", "command": "sh /tmp/purge"},
+                                                  run_id=run)) is False
+
+
 @pytest.mark.parametrize("tool,args", [
     ("dbhub__execute_sql", {"sql": "DROP TABLE users;"}),
     ("dbhub__execute_sql", {"sql": "delete from orders where id = 7"}),
