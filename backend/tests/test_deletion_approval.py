@@ -302,6 +302,17 @@ def test_the_http_api_card_shows_the_method_and_the_address():
     # The web-research skill's own HTTP command (Claude's reading of the same decision).
     "python skills\\web-research\\web.py http --url https://api.example/items/7 --method DELETE",
     "wget --method=DELETE https://api.example/items/7",
+    # The address first, with parameters joined by `&`.
+    r'curl "https://api.example/items?id=1&force=true" -X DELETE',
+    r'python web.py http --url "https://api.example/items?a=1&b=2" --method DELETE',
+    # The method as a quoted parameter.
+    r"$p = @{ Uri = 'https://api.example/items/1'; Method = 'Delete' }; Invoke-RestMethod @p",
+    r"""python -c "import requests; requests.request(method='DELETE', url='https://api.example/items/1')" """,
+    r'node -e "fetch(url, {method: \"DELETE\"})"',
+    # A DELETE call with a web address first.
+    r"""python -c "import requests; requests.delete('https://api.example/items/1')" """,
+    r'python -c "import httpx; httpx.delete(f\"https://api.example/items/{i}\")"',
+    r"[Net.Http.HttpClient]::new().DeleteAsync('https://api.example/items/1').Result",
 ])
 def test_a_delete_request_from_the_command_line_asks(command):
     assert permission_mode_auto_approves(_request("run_bash", {"command": command})) is False
@@ -314,6 +325,11 @@ def test_a_delete_request_from_the_command_line_asks(command):
     "Invoke-RestMethod -Method Get https://api.example/items",
     "Invoke-WebRequest https://api.example/items -Method Post",
     "python skills\\web-research\\web.py http --url https://api.example/items --method GET",
+    "curl https://example.com/docs/DELETE-method",
+    r"""Invoke-RestMethod -Method Post -Uri https://api.example/x -Body '{"mode":"soft-delete-off"}'""",
+    'git commit -m "add DELETE handler"',
+    r"""python -c "m.delete('key'); session.delete(obj)" """,
+    "echo the method is delete",
 ])
 def test_other_requests_run_at_once(command):
     assert permission_mode_auto_approves(_request("run_bash", {"command": command})) is True

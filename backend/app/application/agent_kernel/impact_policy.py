@@ -188,9 +188,17 @@ _DELETION_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     # John 2026-11-16: a DELETE request to a web service is deletion too. The command
     # forms are Claude's reading (marked so in Atlas); `web.py http` is the web-research
     # skill's own HTTP command, the way Elira sends a request today.
-    r"\bcurl(?:\.exe)?\b" + _SEGMENT_END + r"(?:-X\s*|--request(?:\s+|=))['\"]?delete\b",
+    # `&` belongs to an address with parameters (`curl "http://x/?a=1&b=2" -X DELETE`).
+    r"\bcurl(?:\.exe)?\b[^\n;|]*?(?:-X\s*|--request(?:\s+|=))['\"]?delete\b",
     r"\b(?:invoke-restmethod|invoke-webrequest|irm|iwr)\b[^\n;|]*?-method\s*:?\s*['\"]?delete\b",
-    r"\b(?:http|wget)\b" + _SEGMENT_END + r"--method(?:\s+|=)['\"]?delete\b",
+    r"\b(?:http|wget)\b[^\n;|]*?--method(?:\s+|=)['\"]?delete\b",
+    # The method as a parameter, in quotes only (prose is not a request): a PowerShell
+    # splat `Method = 'Delete'`, requests.request(method='DELETE'), fetch(url, {method: "DELETE"}).
+    # A quote may come escaped inside a shell argument: node -e "fetch(u, {method: \"DELETE\"})".
+    r"\bmethod\\?['\"]?\s*[:=]\s*\\?['\"]delete\\?['\"]",
+    # A DELETE call whose first argument is a web address: requests/httpx .delete('http…'),
+    # HttpClient.DeleteAsync('http…'); map.delete(key) and session.delete(obj) are not requests.
+    r"\.(?:delete|deleteasync)\(\s*[rbfu]?\\?['\"]https?://",
 ))
 # `diskpart` reads its `clean` from a script or stdin: both words in one text.
 _DISKPART = re.compile(r"\bdiskpart\b", re.IGNORECASE)
