@@ -61,6 +61,15 @@ def test_seed_copies_builtins_and_active_legacy_packages_then_archives_retired_d
     assert skills.ensure_skills_root() == root  # idempotent
 
 
+def test_seed_does_not_bring_back_a_builtin_moved_into_a_group(data):
+    """John 2026-11-16: a rare group is one catalog line; its members live in data/skills/_<group>/."""
+    _skill(data / "skills" / "_code" / "python", "python", "Перенесён в группу")
+    root = skills.ensure_skills_root()
+    assert not (root / "python").exists()
+    assert (root / "code-change" / "SKILL.md").is_file()  # other builtins are still seeded
+    assert "python" not in {skill["name"] for skill in skills.discover_skills()["skills"]}
+
+
 def test_seed_never_overwrites_a_skill_the_agent_changed(data):
     _skill(data / "skills" / "python", "python", "Своя версия", "Улучшено Elira.")
     skills.ensure_skills_root()

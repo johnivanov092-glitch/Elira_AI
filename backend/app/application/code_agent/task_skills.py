@@ -106,9 +106,13 @@ def ensure_skills_root() -> Path:
         sources.update({item.name: item for item in BUILTIN_SKILLS.iterdir()
                         if item.is_dir() and (item / "SKILL.md").is_file()})
     sources.update(_legacy_active_packages())
+    # A skill moved into a "_" group (one catalog line for a rare group, John 2026-11-16) is in place:
+    # seeding it again at the root would bring back the line the group replaced.
+    grouped = {item.name for group in SKILLS_ROOT.iterdir() if group.is_dir() and group.name.startswith("_")
+               for item in group.iterdir() if item.is_dir()}
     for name, source in sorted(sources.items()):
         target = SKILLS_ROOT / name
-        if target.exists():
+        if target.exists() or name in grouped:
             continue
         try:
             shutil.copytree(source, target, ignore=shutil.ignore_patterns(".git", "__pycache__"))
