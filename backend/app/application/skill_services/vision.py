@@ -3,7 +3,8 @@ import sys
 from typing import Any
 from app.core.skill_modules import load_skill_module
 
-_implementation = load_skill_module("vision", "runtime.py")
+# What sealed code takes from the skill: an older live copy answers with a plain error.
+_implementation = load_skill_module("vision", "runtime.py", requires=("describe_image", "vision_config"))
 
 
 def __getattr__(name: str) -> Any:

@@ -15,7 +15,7 @@ from app.infrastructure.it_ops import support
 
 
 from app.application.it_ops.helpnet_mcp import MAX_POWERSHELL_SCRIPT_CHARS, MAX_POWERSHELL_SECONDS
-from app.application.skill_services import ssh
+from app.infrastructure.powershell import powershell_outcome
 
 _GLOBAL_CONTEXT_TOOLS = frozenset({"memory", "library", "recall"})
 # The only tools that reach the PC of a PC chat: nothing is learned about it or changed on it any other way.
@@ -75,7 +75,9 @@ class HelpnetToolProvider:
                 value = helpnet_diagnostics.invoke(self.device, "powershell", args)
             except helpnet_diagnostics.SshSetupRequired as exc:
                 return helpnet_diagnostics.ssh_setup_request(exc)
-            ok, hidden_failure = ssh._powershell_outcome(value["exit_code"], bool(value.get("ps_errors")))
+            # Sealed code: the verdict is the application's, not a name of the mutable skill
+            # (16.11.2026: an older live skill made every PC command fail after it had run).
+            ok, hidden_failure = powershell_outcome(value["exit_code"], bool(value.get("ps_errors")))
             result = {"ok": ok, "text": json.dumps(value, ensure_ascii=False) + ("\n" + hidden_failure if hidden_failure else ""),
                       "exit_code": value["exit_code"], "touched_host": value["hostname"]}
             if hidden_failure:

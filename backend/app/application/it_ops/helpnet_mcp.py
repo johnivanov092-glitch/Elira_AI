@@ -13,6 +13,7 @@ import time
 import tempfile
 
 from app.application.skill_services import ssh
+from app.core.skill_modules import require_current
 from app.infrastructure.encoding import decode_console
 from app.infrastructure.it_ops import support
 from app.infrastructure.text import truncate_middle
@@ -321,6 +322,9 @@ def probe(device, name, args):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}",hostname):
         raise ValueError("Invalid registered hostname")
     ps = _identity_frame(hostname, script)
+    # An older live linux-admin skill must stop the call here, before the PC runs anything,
+    # not after it (16.11.2026): the result is read with the skill's own functions.
+    require_current(ssh)
     with tempfile.TemporaryDirectory(prefix="host-", dir=directory) as temp:
         hosts = Path(temp) / "known_hosts"
         hosts.write_text(device + " " + target["host_key"] + "\n", encoding="ascii")
