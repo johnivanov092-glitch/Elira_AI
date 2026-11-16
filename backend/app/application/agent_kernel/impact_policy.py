@@ -155,6 +155,15 @@ def shell_command_is_high_impact(command: str) -> bool:
 # Not deletion: moving into a backup folder, overwriting a file with write_file.
 _GIT_OPTIONS = r"""(?:\s+(?:-C\s+(?:"[^"]*"|'[^']*'|\S+)|-c\s+\S+|--[\w-]+(?:=\S+)?))*"""
 _SEGMENT_END = r"[^\n;&|]*?"
+# The SQL part of the list is also searched in the string arguments of MCP calls
+# (a database server's execute_sql): the rest of the words would make a document or a
+# task text that mentions `rm` ask.
+_SQL_DELETION_SOURCES = (
+    r"\bdrop\s+(?:table|database)\b",
+    r"\btruncate\s+table\b",
+    r"\bdelete\s+from\b",
+)
+_SQL_DELETION_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in _SQL_DELETION_SOURCES)
 _DELETION_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     # Commands and PowerShell aliases of Remove-Item (ri, rm, rmdir, del, erase, rd);
     # `--rm`, `$rm`, `x.rm` and `rm-cache` are not commands.
@@ -168,9 +177,7 @@ _DELETION_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\bgit" + _GIT_OPTIONS + r"\s+(?:clean|stash\s+(?:drop|clear))\b",
     r"\bgit" + _GIT_OPTIONS + r"\s+reset\b" + _SEGMENT_END + r"--hard\b",
     r"\breg(?:\.exe)?\s+delete\b",
-    r"\bdrop\s+(?:table|database)\b",
-    r"\btruncate\s+table\b",
-    r"\bdelete\s+from\b",
+    *_SQL_DELETION_SOURCES,
     r"\bdocker\s+system\s+prune\b",
     r"\bvssadmin(?:\.exe)?\s+delete\s+shadows\b",
     r"\bwevtutil(?:\.exe)?\s+(?:cl|clear-log)\b",
@@ -227,19 +234,43 @@ def deletion_fragments(command: str) -> tuple[str, ...]:
     return tuple(found[:_MAX_FRAGMENTS])
 
 
+def sql_deletion_fragments(text: str) -> tuple[str, ...]:
+    """Only the SQL signs of deletion (DROP TABLE/DATABASE, TRUNCATE TABLE, DELETE FROM)."""
+    source = str(text or "")
+    found: list[str] = []
+    for start in sorted({match.start() for pattern in _SQL_DELETION_PATTERNS for match in pattern.finditer(source)}):
+        fragment = _fragment(source, start)
+        if fragment not in found:
+            found.append(fragment)
+    return tuple(found[:_MAX_FRAGMENTS])
+
+
+def _string_values(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _string_values(item)]
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in _string_values(item)]
+    return []
+
+
 def written_script_deletions(command: str, written_scripts: Mapping[str, tuple[str, ...]] | None) -> tuple[str, ...]:
     """A run of a script this run wrote with deletion in it asks like the deletion itself.
 
-    A ready-made script written by someone else cannot be read from the command line:
-    that is the honest limit; the standing rules are the second line.
+    The file name is matched as a whole word (`npm run build` is not the script `run`,
+    `unclean.sh` is not `clean.sh`). A ready-made script written by someone else cannot
+    be read from the command line: that is the honest limit; the standing rules are the
+    second line.
     """
     if not written_scripts:
         return ()
-    lowered = str(command or "").casefold()
+    text = str(command or "")
     return tuple(
         f"скрипт {name}, записанный в этом прогоне: {fragments[0]}"
         for name, fragments in written_scripts.items()
-        if name and fragments and name.casefold() in lowered
+        if name and fragments
+        and re.search(r"(?<![\w.\-])" + re.escape(name) + r"(?![\w.\-])", text, re.IGNORECASE)
     )[:_MAX_FRAGMENTS]
 
 
@@ -377,7 +408,17 @@ def deletion_for_tool_call(
     args: dict[str, Any] | None,
     written_scripts: Mapping[str, tuple[str, ...]] | None = None,
 ) -> tuple[str, ...]:
-    """What this call deletes: the command's own fragments, then scripts this run wrote."""
+    """What this call deletes: the command's own fragments, then scripts this run wrote.
+
+    An MCP call (`<server>__<tool>` or the `mcp` tool) has no command line: its string
+    arguments are searched for the SQL signs only.
+    """
+    name = str(tool_name or "").strip()
+    if name == "mcp" or "__" in name:
+        found: list[str] = []
+        for text in _string_values(args if isinstance(args, dict) else {}):
+            found.extend(fragment for fragment in sql_deletion_fragments(text) if fragment not in found)
+        return tuple(found[:_MAX_FRAGMENTS])
     command = command_text(tool_name, args)
     if not command.strip():
         return ()

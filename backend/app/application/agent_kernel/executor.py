@@ -93,12 +93,17 @@ class ToolExecutionResult:
 # Scripts a run wrote with deletion inside (John 2026-11-16): running one asks like
 # the deletion itself. Run-local memory of this process, a few recent runs only.
 _FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file", "ssh_write", "ssh_replace"})
-# Files that are run; a note or a README that mentions `rm` is only read. No suffix: a Linux script.
-_SCRIPT_SUFFIXES = frozenset({"", ".ps1", ".psm1", ".bat", ".cmd", ".sh", ".bash", ".py", ".js",
+# Files that are run; a note or a README that mentions `rm` is only read. A file without a
+# suffix is a script only when it starts with `#!` (a Dockerfile or a `run` note is not).
+_SCRIPT_SUFFIXES = frozenset({".ps1", ".psm1", ".bat", ".cmd", ".sh", ".bash", ".py", ".js",
                               ".vbs", ".sql", ".rb", ".pl"})
 _WRITTEN_SCRIPT_RUNS = 64
 _written_scripts: "OrderedDict[str, dict[str, tuple[str, ...]]]" = OrderedDict()
 _written_scripts_lock = threading.Lock()
+
+
+# Tools whose read or change is decided per call, not by the registry flag.
+_CALL_LEVEL_TOOLS = frozenset({"mcp", "run_server", "memory", "recall", "telegram", "itops_registry", "math"})
 
 
 def written_deletion_scripts(run_id: str) -> dict[str, tuple[str, ...]]:
@@ -112,20 +117,25 @@ def _remember_written_script(request: ToolExecutionRequest, raw: dict[str, Any])
         return
     path = str(request.args.get("path") or raw.get("touched_path") or "")
     name = PurePosixPath(path.replace("\\", "/")).name
-    if not name or PurePosixPath(name).suffix.lower() not in _SCRIPT_SUFFIXES:
+    suffix = PurePosixPath(name).suffix.lower()
+    if not name or (suffix and suffix not in _SCRIPT_SUFFIXES):
         return
     content = raw.get("new_content")
+    partial = not isinstance(content, str) and request.tool_name == "ssh_replace"
     if not isinstance(content, str):
         content = str(request.args.get("content") or request.args.get("new") or "")
     from app.application.agent_kernel.impact_policy import deletion_fragments
 
-    fragments = deletion_fragments(content)
+    if not suffix and not partial and not content.lstrip("﻿").startswith("#!"):
+        fragments: tuple[str, ...] = ()           # not a script: a Dockerfile, a note
+    else:
+        fragments = deletion_fragments(content)
     with _written_scripts_lock:
         scripts = _written_scripts.setdefault(request.run_id, {})
         _written_scripts.move_to_end(request.run_id)
-        if fragments:
+        if fragments and (suffix or not partial or name in scripts):
             scripts[name] = fragments
-        elif request.tool_name != "ssh_replace":  # a partial remote edit cannot clear the file
+        elif not partial:  # a partial remote edit cannot clear the file
             scripts.pop(name, None)
         while len(_written_scripts) > _WRITTEN_SCRIPT_RUNS:
             _written_scripts.popitem(last=False)
@@ -152,21 +162,26 @@ def permission_mode_auto_approves(request: ToolExecutionRequest) -> bool:
         return True
     mode = str(request.permission_mode or "ask").strip().lower()
     try:
+        from app.application.agent_kernel.impact_policy import tool_call_is_change
+
+        call_level = request.tool_name in _CALL_LEVEL_TOOLS or "__" in request.tool_name
         if mode == "bypass":
             # Bypass is an explicit blanket authorization from Workflow UI. Its
-            # meaning does not depend on registry metadata; only deletion asks.
-            return not deletion_in_request(request)
+            # meaning does not depend on registry metadata; only deletion asks,
+            # and a read of a mixed tool (an MCP lookup) is never a deletion.
+            if not deletion_in_request(request):
+                return True
+            return call_level and not tool_call_is_change(request.tool_name, request.args)
         from app.application.tool_registry.runtime import get_tool
         from app.application.agent_kernel.impact_policy import (
             AUTO,
             decide_approval,
             evidence_for_tool_call,
-            tool_call_is_change,
         )
 
         spec = get_tool(request.tool_name)
         is_change = True if spec is None else bool(spec.get("side_effect", False))
-        if request.tool_name in {"mcp", "run_server", "memory", "recall", "telegram", "itops_registry", "math"} or "__" in request.tool_name:
+        if call_level:
             is_change = tool_call_is_change(request.tool_name, request.args)
         channel = (
             "remote"

@@ -201,11 +201,56 @@ def test_a_script_this_run_wrote_with_deletion_asks_when_it_is_run():
     # A note that mentions deletion is read, not run.
     execute_tool(_request("write_file", {"path": "README.md", "content": "Очистка: rm -rf build"}, run_id=run), write)
     assert permission_mode_auto_approves(_request("run_bash", {"command": "type README.md"}, run_id=run)) is True
-    # A Linux script written over SSH without a suffix still counts.
-    execute_tool(_request("ssh_write", {"host": "srv", "path": "/tmp/cleanup", "content": "rm -rf /var/tmp/x"},
-                          run_id=run), lambda name, args: {"ok": True, "text": "written"})
+    # A Linux script written over SSH without a suffix counts when it starts with #!.
+    execute_tool(_request("ssh_write", {"host": "srv", "path": "/tmp/cleanup",
+                                        "content": "#!/bin/sh\nrm -rf /var/tmp/x"}, run_id=run),
+                 lambda name, args: {"ok": True, "text": "written"})
     assert permission_mode_auto_approves(_request("ssh_run", {"host": "srv", "command": "bash /tmp/cleanup"},
                                                   run_id=run)) is False
+
+
+def test_a_written_file_is_a_script_by_its_whole_name_and_a_shebang():
+    def write(name, args):
+        return {"ok": True, "text": "Created", "new_content": args["content"]}
+
+    run = "run-names-" + "2" * 8
+    for path, content in (("Dockerfile", "FROM debian\nRUN apt-get update && rm -rf /var/lib/apt/lists/*\n"),
+                          ("run", "rm -rf build\n"),                         # a note without #!
+                          ("clean.sh", "#!/bin/sh\nrm -rf /tmp/build\n")):
+        execute_tool(_request("write_file", {"path": path, "content": content}, run_id=run), write)
+    assert set(written_deletion_scripts(run)) == {"clean.sh"}
+    for command in ("docker build -f Dockerfile .", "npm run build", "bash unclean.sh", "cat clean.sh.orig",
+                    "cp clean.sh-old x", "python my_clean.sh"):
+        assert permission_mode_auto_approves(_request("run_bash", {"command": command}, run_id=run)) is True, command
+    for command in ("bash clean.sh", "bash ./clean.sh", "sh /tmp/clean.sh --force", "bash \"clean.sh\""):
+        assert permission_mode_auto_approves(_request("run_bash", {"command": command}, run_id=run)) is False, command
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("dbhub__execute_sql", {"sql": "DROP TABLE users;"}),
+    ("dbhub__execute_sql", {"sql": "delete from orders where id = 7"}),
+    ("postgres__query", {"statements": ["SELECT 1", "TRUNCATE TABLE audit_log"]}),
+    ("mcp", {"action": "start", "server_id": "dbhub", "query": "drop database shop"}),
+])
+def test_sql_deletion_in_an_mcp_call_asks_in_bypass(tool, args):
+    assert permission_mode_auto_approves(_request(tool, args)) is False
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("dbhub__execute_sql", {"sql": "SELECT * FROM users WHERE name LIKE '%drop%'"}),
+    ("notion__create_page", {"content": "Инструкция: rm -rf build, потом del /q temp"}),   # only SQL signs count
+    ("unity__find_gameobjects", {"query": "delete from scene"}),                      # a read is no deletion
+    ("mcp", {"action": "list"}),
+])
+def test_other_mcp_calls_run_at_once_in_bypass(tool, args):
+    assert permission_mode_auto_approves(_request(tool, args)) is True
+
+
+def test_the_mcp_card_says_what_will_be_deleted():
+    result = execute_tool(_request("dbhub__execute_sql", {"sql": "BEGIN; DROP TABLE users; COMMIT;"}),
+                          lambda *a: pytest.fail("ran"))
+    assert result.status == "waiting_approval"
+    assert "dbhub__execute_sql удалит: DROP TABLE users" in result.output["request"]["message"]
 
 
 def test_the_script_memory_keeps_only_recent_runs():
