@@ -252,7 +252,8 @@ def test_inflight_ssh_result_rejects_changed_registered_identity(devices, monkey
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Native PowerShell encoding contract")
-def test_powershell_wrapper_preserves_unicode_quotes_and_newlines(devices, tmp_path, monkeypatch):
+def test_in_process_wrapper_keeps_newlines_apostrophe_and_escaped_dollar(devices, tmp_path, monkeypatch):
+    # probe() is called in this process: the worker's stdin is not crossed here (see test_helpnet_powershell.py).
     directory = tmp_path / "keys" / DEVICE
     directory.mkdir(parents=True)
     (directory / "identity").write_text("fixture-not-used", encoding="ascii")

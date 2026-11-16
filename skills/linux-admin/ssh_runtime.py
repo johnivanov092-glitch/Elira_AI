@@ -694,7 +694,12 @@ def tool_ssh_write(*, host: str, path: str, content: str, append: bool = False) 
         return {"ok": False, "error": "path_required", "text": "ERROR: path is empty"}
     if not isinstance(content, str):
         return {"ok": False, "error": "invalid_content", "text": "ERROR: content must be a string"}
-    werr = _write_remote_bytes(host, path, content.encode("utf-8"), append=append)
+    data = content.encode("utf-8")
+    # The write_file rule: Windows PowerShell 5.1 reads a script without a BOM as ANSI, so a non-ASCII
+    # script gets a UTF-8 BOM (PowerShell 7 accepts it too). An append never does: mid-file it breaks the script.
+    if not append and path.strip().lower().endswith((".ps1", ".psm1", ".psd1")) and not content.isascii():
+        data = b"\xef\xbb\xbf" + data
+    werr = _write_remote_bytes(host, path, data, append=append)
     if werr is not None:
         return {"ok": False, "error": "write_failed", "text": f"ERROR: {werr}"}
     verb = "Appended to" if append else "Wrote"
@@ -808,6 +813,22 @@ def tool_ssh_port_check(*, host: str, port: int) -> dict[str, Any]:
     }
 
 
+def _powershell_outcome(exit_code: int, has_errors: bool) -> tuple[bool, str]:
+    """(ok, note) of a PowerShell script run, shared with ssh_run_ps of a Helpnet PC chat.
+
+    John 2026-11-10: a PowerShell error with exit code 0 is a failure, not a
+    success. Runs 3b7e571e and bd5f22a0 took such results for done work.
+    """
+    if exit_code != 0 or not has_errors:
+        return exit_code == 0, ""
+    return False, (
+        "exit=0, но в скрипте была ошибка PowerShell: команда упала, а скрипт пошёл дальше. "
+        "Результат считается сбоем: сначала разберись с ошибкой выше. Ожидаемую ошибку гаси "
+        "-ErrorAction SilentlyContinue; чтобы скрипт останавливался на первой ошибке, начни его "
+        "с $ErrorActionPreference='Stop'."
+    )
+
+
 def tool_ssh_run_ps(*, host: str, script: str, timeout: int = 120) -> dict[str, Any]:
     """Run a PowerShell SCRIPT on a remote Windows host — the safe way.
 
@@ -839,9 +860,7 @@ def tool_ssh_run_ps(*, host: str, script: str, timeout: int = 120) -> dict[str, 
 
     _out, _err = decode_console(proc.stdout), decode_console(proc.stderr)
     ps_errors, ps_warnings, other_err = _powershell_streams(_err)
-    # John 2026-11-10: a PowerShell error with exit code 0 is a failure, not a
-    # success. Runs 3b7e571e and bd5f22a0 took such results for done work.
-    hidden_failure = proc.returncode == 0 and bool(ps_errors)
+    ok, hidden_failure = _powershell_outcome(proc.returncode, bool(ps_errors))
     parts = [
         f"$ ssh {host} -- powershell -EncodedCommand (script: {len(script)} chars)",
         f"exit={proc.returncode}",
@@ -855,17 +874,12 @@ def tool_ssh_run_ps(*, host: str, script: str, timeout: int = 120) -> dict[str, 
     if other_err:
         parts.append(f"STDERR:\n{_truncate_for_llm(other_err)}")
     if hidden_failure:
-        parts.append(
-            "exit=0, но в скрипте была ошибка PowerShell: команда упала, а скрипт пошёл дальше. "
-            "Результат считается сбоем: сначала разберись с ошибкой выше. Ожидаемую ошибку гаси "
-            "-ErrorAction SilentlyContinue; чтобы скрипт останавливался на первой ошибке, начни его "
-            "с $ErrorActionPreference='Stop'."
-        )
+        parts.append(hidden_failure)
     result: dict[str, Any] = {
         "text": "\n".join(parts),
         "touched_host": host,
         "exit_code": proc.returncode,
-        "ok": proc.returncode == 0 and not ps_errors,
+        "ok": ok,
     }
     if hidden_failure:
         result["error"] = "powershell_error"

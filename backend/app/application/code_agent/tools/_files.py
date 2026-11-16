@@ -231,6 +231,20 @@ def _encoding_for_write(codec: str, had_bom: bool) -> str:
     return base
 
 
+# Windows PowerShell 5.1 reads a script without a BOM in the ANSI code page: Cyrillic in a UTF-8 .ps1
+# turned into cp1251 mojibake and the script stopped parsing (16.11.2026). These files get a UTF-8 BOM
+# when they hold non-ASCII text or already had one; ASCII stays BOM-less. .bat/.cmd never get one.
+_POWERSHELL_SUFFIXES = frozenset({".ps1", ".psm1", ".psd1"})
+
+
+def _encode_for_write(target: Path, text: str, codec: str, had_bom: bool) -> bytes:
+    encoded = text.encode(codec)
+    if (codec == "utf-8" and target.suffix.lower() in _POWERSHELL_SUFFIXES
+            and (had_bom or not text.isascii())):
+        return _BOM_UTF8 + encoded
+    return encoded
+
+
 def _save_backup(path: str, raw_bytes: bytes) -> str | None:
     """Persist a file's pre-edit bytes so the last change is recoverable
     (single-step undo). Bounded: one backup per file path — the latest
@@ -343,7 +357,8 @@ def tool_write_file(project_root: Path, *, path: str, content: str) -> dict[str,
     target.parent.mkdir(parents=True, exist_ok=True)
     existed = target.exists()
 
-    write_codec = "utf-8"  # new files default to UTF-8 (no BOM)
+    write_codec = "utf-8"  # new files default to UTF-8 (no BOM; see _encode_for_write for PowerShell)
+    had_bom = False
     old_content = ""
     backup_path: str | None = None
     if existed:
@@ -383,7 +398,7 @@ def tool_write_file(project_root: Path, *, path: str, content: str) -> dict[str,
         backup_path = _save_backup(path, raw)
 
     try:
-        encoded = content.encode(write_codec)
+        encoded = _encode_for_write(target, content, write_codec, had_bom)
     except (UnicodeEncodeError, LookupError) as exc:
         # The new content does not fit the preserved legacy encoding (e.g. an
         # emoji into a cp1251 file). Honest failure — never a silent success.
@@ -464,7 +479,7 @@ def tool_edit_file(
         }
     updated = current.replace(old_string, new_string, 1)
     try:
-        encoded = updated.encode(write_codec)
+        encoded = _encode_for_write(target, updated, write_codec, had_bom)
     except (UnicodeEncodeError, LookupError) as exc:
         return {
             "ok": False,

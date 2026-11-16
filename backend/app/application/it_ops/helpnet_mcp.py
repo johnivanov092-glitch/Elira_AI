@@ -13,7 +13,9 @@ import time
 import tempfile
 
 from app.application.skill_services import ssh
+from app.infrastructure.encoding import decode_console
 from app.infrastructure.it_ops import support
+from app.infrastructure.text import truncate_middle
 
 SNAPSHOT = r"""
 $p = @(Get-Process explorer,EXCEL -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,SessionId)
@@ -177,10 +179,55 @@ def _compact_read_script(script):
 # One command may be a silent installer (owner's decision 11.11.2026: the service account is a local administrator
 # and Elira installs software together with the operator); 60 seconds were enough for diagnostics only.
 MAX_POWERSHELL_SECONDS = 1800
+# Windows SSH refuses a longer remote command line.
+_WINDOWS_SSH_COMMAND_CHARS = 8000
+# PowerShell reads U+2018..U+201B as a single quote too; doubling only "'" let a typographic apostrophe close
+# the literal (16.11.2026). The same rule as PowerShell's own EscapeSingleQuotedStringContent.
+_SINGLE_QUOTES = re.compile("['\u2018\u2019\u201a\u201b]")
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+_IDENTITY_MISMATCH = "Host identity mismatch"
+
+
+def _operator_script(script):
+    """The operator's script runs to its end with PowerShell's default Continue (John 16.11.2026): under Stop,
+    PowerShell 5.1 ended the script on the first stderr line of a native program even with 2>$null. Stop stays
+    for the frame. *>&1 keeps Write-Host and warnings out of the JSON on stdout, the list keeps output written
+    before a throw, and the global exit code is read because assigning $LASTEXITCODE here would shadow it."""
+    literal = _SINGLE_QUOTES.sub(lambda match: match.group() * 2, script)
+    return ("$global:LASTEXITCODE=0;$o=[Collections.Generic.List[object]]::new();$c=0;"
+            "try {$ErrorActionPreference='Continue';& ([scriptblock]::Create('" + literal + "')) *>&1 | "
+            "ForEach-Object {$o.Add($_)};$c=$global:LASTEXITCODE} catch {$o.Add($_);$c=1} "
+            "finally {$ErrorActionPreference='Stop'};"
+            "[ordered]@{hostname=$env:COMPUTERNAME;exit_code=[int]$c;output=[string]($o | Out-String -Width 240);"
+            "ps_errors=@($o | Where-Object {$_ -is [Management.Automation.ErrorRecord] -and "
+            "$_.FullyQualifiedErrorId -notlike 'NativeCommandError*'} | Select-Object -First 20 | "
+            "ForEach-Object {[string]$_})}")
+
+
+def _identity_frame(hostname, script):
+    return ("$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
+            f"if ($env:COMPUTERNAME -ine '{hostname}') {{throw '{_IDENTITY_MISMATCH}'}};"
+            "& {" + script + "} | ConvertTo-Json -Depth 5 -Compress")
+
+
+def _longest_operator_script():
+    """Characters of a script that still fit the Windows SSH command line. Every character of the basic
+    plane costs the same after UTF-16 and base64; a Windows computer name has at most 15 characters."""
+    low, high = 0, _WINDOWS_SSH_COMMAND_CHARS
+    while low < high:
+        middle = (low + high + 1) // 2
+        command = ssh._powershell_remote_command(_identity_frame("X" * 15, _operator_script("x" * middle)))
+        low, high = (middle, high) if len(command) <= _WINDOWS_SSH_COMMAND_CHARS else (low, middle - 1)
+    return low
+
+
+MAX_POWERSHELL_SCRIPT_CHARS = _longest_operator_script()
+_TOO_LONG = (f"Скрипт не помещается в команду Windows SSH: предел {MAX_POWERSHELL_SCRIPT_CHARS} знаков, "
+             "одинарная кавычка считается за две. Разделите проверку на несколько шагов.")
 TOOLS = [
     {"name": "powershell", "description": "PowerShell on this registered Windows PC",
      "inputSchema": {"type": "object", "properties": {
-         "script": {"type": "string", "minLength": 1, "maxLength": 32000},
+         "script": {"type": "string", "minLength": 1, "maxLength": MAX_POWERSHELL_SCRIPT_CHARS},
          "timeout": {"type": "integer", "minimum": 1, "maximum": MAX_POWERSHELL_SECONDS}},
          "required": ["script"], "additionalProperties": False}},
     {"name": "snapshot", "description": "Windows processes, session IDs and disk space",
@@ -220,18 +267,19 @@ def probe(device, name, args):
         raise ValueError("Некорректные аргументы диагностики.")
     timeout = 18
     if name == "powershell":
-        if (set(args) - {"script", "timeout"} or not isinstance(args.get("script"), str)
-                or not args["script"].strip() or len(args["script"]) > 32000
+        if (set(args) - {"script", "timeout"} or not isinstance(args.get("script"), str) or not args["script"].strip()
                 or type(args.get("timeout", 30)) is not int or not 1 <= args.get("timeout", 30) <= MAX_POWERSHELL_SECONDS):
             raise ValueError("Некорректный PowerShell-запрос.")
+        if _LONE_SURROGATE.search(args["script"]):
+            # A guessed repair could run another command as administrator on a client PC.
+            raise ValueError("Скрипт повреждён при передаче на сервер Helpnet: в тексте есть недопустимые символы. "
+                             "На ПК он не отправлен. Это не связь с ПК, повтор той же команды не поможет.")
+        if len(args["script"]) > MAX_POWERSHELL_SCRIPT_CHARS:
+            raise ValueError(_TOO_LONG)
         timeout = args.get("timeout", 30)
         # Keep the script as a literal inside the single shared SSH encoder.
         # Double base64 encoding exhausts Windows' command-line budget quickly.
-        literal = args["script"].replace("'", "''")
-        script = ("$LASTEXITCODE=0;$output='';$commandExit=0;try {"
-                  "$output=(& ([scriptblock]::Create('" + literal + "')) 2>&1 | Out-String -Width 240);$commandExit=$LASTEXITCODE"
-                  "} catch {$output=($_ | Out-String);$commandExit=1};"
-                  "[ordered]@{hostname=$env:COMPUTERNAME;exit_code=[int]$commandExit;output=[string]$output}")
+        script = _operator_script(args["script"])
     elif name == "snapshot" and args == {}:
         script = SNAPSHOT
     elif name == "events" and "since" in args and not set(args) - {"since", "profile", "applications"}:
@@ -271,15 +319,13 @@ def probe(device, name, args):
     hostname = target["hostname"]
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}",hostname):
         raise ValueError("Invalid registered hostname")
-    ps = ("$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
-          f"if ($env:COMPUTERNAME -ine '{hostname}') {{throw 'Host identity mismatch'}};"
-          "& {" + script + "} | ConvertTo-Json -Depth 5 -Compress")
+    ps = _identity_frame(hostname, script)
     with tempfile.TemporaryDirectory(prefix="host-", dir=directory) as temp:
         hosts = Path(temp) / "known_hosts"
         hosts.write_text(device + " " + target["host_key"] + "\n", encoding="ascii")
         remote_command = ssh._powershell_remote_command(ps)
-        if len(remote_command) > 8000:
-            raise RuntimeError("PowerShell-команда слишком длинная для Windows SSH. Разделите проверку на несколько шагов.")
+        if len(remote_command) > _WINDOWS_SSH_COMMAND_CHARS:
+            raise RuntimeError(_TOO_LONG)
         argv = [exe, "-n", "-T", "-F", os.devnull, "-p", str(port), "-o", "BatchMode=yes",
                 "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=none",
                 "-o", "ConnectTimeout=5", "-o", "HostKeyAlias=" + device,
@@ -306,7 +352,7 @@ def _execute(device, target, argv, *, timeout=18):
             if proc.poll() is None:
                 proc.kill()
                 proc.communicate()
-    if proc.returncode:
+    if proc.returncode == 255:  # ssh's own failure: the command did not reach PowerShell on the PC
         error = stderr.decode("utf-8", "replace").lower()
         if "host key verification failed" in error or "host identification has changed" in error:
             raise RuntimeError("Проверка SSH-ключа хоста отклонена. Требуется сверка идентичности ПК.")
@@ -314,15 +360,37 @@ def _execute(device, target, argv, *, timeout=18):
             raise RuntimeError("SSH отклонил ключ доступа. Проверьте учётную запись и права на файлы ключей.")
         if "connection refused" in error or "timed out" in error:
             raise RuntimeError("Служба SSH недоступна через VPN.")
-        raise RuntimeError("SSH не подтвердил соединение или выполнение команды. Проверьте VPN, ключи и права.")
+        raise RuntimeError("SSH не подтвердил соединение с ПК. Проверьте VPN, ключи и права.")
     if len(stdout) > 524288:
         raise RuntimeError("Ответ Windows превысил допустимый размер.")
-    payload = json.loads(stdout.decode("utf-8-sig"))
+    if proc.returncode or not stdout.strip():
+        raise _powershell_failure(proc.returncode, stdout, stderr)
+    try:
+        payload = json.loads(stdout.decode("utf-8-sig"))
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        raise _powershell_failure(proc.returncode, stdout, stderr)
     if str(payload.get("hostname", "")).casefold() != target["hostname"].casefold():
         raise RuntimeError("Имя ПК по SSH не совпало с регистрацией.")
     if support.target(device) != target:
         raise RuntimeError("Идентичность ПК изменилась во время SSH-проверки.")
     return payload
+
+
+def _powershell_failure(code, stdout, stderr):
+    """PowerShell on the PC answered (any exit code but ssh's 255): say what it said, not "check the VPN".
+    stderr comes before the frame switches the console to UTF-8 too, then it is the OEM code page.
+    A successful call also writes progress records there, so stderr alone is no failure."""
+    errors, _warnings, other = ssh._powershell_streams(decode_console(stderr))
+    if _IDENTITY_MISMATCH in errors:
+        return RuntimeError("Имя ПК по SSH не совпало с регистрацией.")
+    if errors or other:
+        return RuntimeError(f"PowerShell на ПК завершился с ошибкой (код {code}):\n" + truncate_middle(errors or other, 4000))
+    if not stdout.strip():
+        return RuntimeError(f"Скрипт завершил PowerShell командой exit {code}, вывод скрипта не сохранился. "
+                            "Уберите exit: код последней программы и так придёт в exit_code.")
+    return RuntimeError("ПК ответил, но ответ не разобран:\n" + truncate_middle(decode_console(stdout).strip(), 2000))
 
 
 def serve(device, inp, out):
@@ -347,7 +415,9 @@ def serve(device, inp, out):
                 result = {"isError": True, "content": [{"type": "text", "text": str(exc)}],
                           "_meta": {"helpnet/ssh_setup": exc.code}}
             except (ValueError, OSError, RuntimeError, support.Rejected) as exc:
-                text = str(exc) if isinstance(exc, (RuntimeError, support.Rejected)) else "Не удалось прочитать диагностику ПК."
+                # Own refusals (argument checks, event limits) reach the model in their words; only
+                # codec and OS faults have nothing it could act on.
+                text = "Не удалось прочитать диагностику ПК." if isinstance(exc, (UnicodeError, OSError)) else str(exc)
                 result = {"isError":True,"content":[{"type":"text","text":text}]}
         elif method == "ping":
             result = {}
@@ -360,5 +430,14 @@ def serve(device, inp, out):
         out.flush()
 
 
-if __name__ == "__main__":
+def main():
+    # The worker declares its own JSON-RPC encoding: started without UTF-8 mode it read stdin as cp1251 and
+    # spoiled every Cyrillic command (16.11.2026, 186 of 186). A byte that is still not UTF-8 stays a lone
+    # surrogate, and probe() refuses it instead of sending a damaged command.
+    sys.stdin.reconfigure(encoding="utf-8", errors="surrogateescape")
+    sys.stdout.reconfigure(encoding="utf-8")
     serve(sys.argv[1], sys.stdin, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()

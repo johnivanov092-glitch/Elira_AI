@@ -14,16 +14,20 @@ from app.application.tool_providers.builtin import BuiltinToolProvider
 from app.infrastructure.it_ops import support
 
 
-from app.application.it_ops.helpnet_mcp import MAX_POWERSHELL_SECONDS
+from app.application.it_ops.helpnet_mcp import MAX_POWERSHELL_SCRIPT_CHARS, MAX_POWERSHELL_SECONDS
+from app.application.skill_services import ssh
 
 _GLOBAL_CONTEXT_TOOLS = frozenset({"memory", "library", "recall"})
 # The only tools that reach the PC of a PC chat: nothing is learned about it or changed on it any other way.
 DEVICE_TOOLS = frozenset({"ssh_run_ps"})
 _SSH_SCHEMA = {"type": "function", "function": {
     "name": "ssh_run_ps",
-    "description": "Run a PowerShell script on THIS registered Helpnet PC via pinned SSH. The server binds the destination and credentials; no host parameter. The service account is a local administrator (on a PC connected before 11.11.2026 only after its SSH component was repaired), so the script can install software and change the system. A silent installer may need a timeout of up to 1800 seconds. Returns verified hostname, output and exit code.",
+    "description": "Run a PowerShell script on THIS registered Helpnet PC via pinned SSH. The server binds the destination and credentials; no host parameter. The service account is a local administrator (on a PC connected before 11.11.2026 only after its SSH component was repaired), so the script can install software and change the system. A silent installer may need a timeout of up to 1800 seconds. "
+                   f"The script holds at most {MAX_POWERSHELL_SCRIPT_CHARS} characters, each single quote counting twice. "
+                   "Returns verified hostname, output, exit_code and ps_errors. The script runs to its end: a failed command does not stop it, its PowerShell error goes to ps_errors. "
+                   "exit_code is the code of the last native program the script ran (0 if none, 1 if the script threw); a non-zero exit_code or any PowerShell error marks the call failed even when later lines ran.",
     "parameters": {"type": "object", "properties": {
-        "script": {"type": "string", "minLength": 1, "maxLength": 32000},
+        "script": {"type": "string", "minLength": 1, "maxLength": MAX_POWERSHELL_SCRIPT_CHARS},
         "timeout": {"type": "integer", "minimum": 1, "maximum": MAX_POWERSHELL_SECONDS, "default": 30}},
         "required": ["script"], "additionalProperties": False},
 }}
@@ -71,8 +75,12 @@ class HelpnetToolProvider:
                 value = helpnet_diagnostics.invoke(self.device, "powershell", args)
             except helpnet_diagnostics.SshSetupRequired as exc:
                 return helpnet_diagnostics.ssh_setup_request(exc)
-            return {"ok": value["exit_code"] == 0, "text": json.dumps(value, ensure_ascii=False),
-                    "exit_code": value["exit_code"], "touched_host": value["hostname"]}
+            ok, hidden_failure = ssh._powershell_outcome(value["exit_code"], bool(value.get("ps_errors")))
+            result = {"ok": ok, "text": json.dumps(value, ensure_ascii=False) + ("\n" + hidden_failure if hidden_failure else ""),
+                      "exit_code": value["exit_code"], "touched_host": value["hostname"]}
+            if hidden_failure:
+                result["error"] = "powershell_error"
+            return result
         if name in _GLOBAL_CONTEXT_TOOLS or name == "capability_load" and args.get("group") == "memory":
             return self._refuse("Общая память, библиотека и RAG не входят в контекст ПК. Заметки этого чата сохраняйте в его рабочей папке.")
         with bind_runtime_context({

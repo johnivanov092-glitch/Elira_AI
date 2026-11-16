@@ -292,6 +292,24 @@ class SshExecutionTest(SshProviderTestBase):
         self.assertNotIn("-n", argv)
         self.assertEqual(runner.call_args.kwargs["input"], b"payload")
 
+    def test_write_gives_a_non_ascii_powershell_script_a_bom_and_nothing_else(self) -> None:
+        cyrillic = "Write-Output 'Принтер (сеть)'\n"
+        cases = (
+            ("C:\\Temp\\check.ps1", cyrillic, False, b"\xef\xbb\xbf" + cyrillic.encode("utf-8")),
+            ("C:/Temp/Module.PSM1", cyrillic, False, b"\xef\xbb\xbf" + cyrillic.encode("utf-8")),
+            ("C:\\Temp\\ascii.ps1", "Write-Output 'ok'\n", False, b"Write-Output 'ok'\n"),
+            ("C:\\Temp\\check.ps1", cyrillic, True, cyrillic.encode("utf-8")),
+            ("C:\\Temp\\run.cmd", "echo Принтер\r\n", False, "echo Принтер\r\n".encode("utf-8")),
+            ("/tmp/notes.txt", cyrillic, False, cyrillic.encode("utf-8")),
+        )
+        for path, content, append, expected in cases:
+            with self.subTest(path=path, append=append), patch.object(
+                self.ssh, "run_registered_process", return_value=_proc(),
+            ) as runner:
+                result = self.ssh.tool_ssh_write(host="192.168.88.42", path=path, content=content, append=append)
+                self.assertTrue(result["ok"], result["text"])
+                self.assertEqual(runner.call_args.kwargs["input"], expected)
+
     def test_saved_friendly_name_resolves_before_execution(self) -> None:
         self.ssh_acl.ACL_PATH.write_text('{"allowed_hosts": ["elira-ai-server"]}', encoding="utf-8")
         with patch.object(

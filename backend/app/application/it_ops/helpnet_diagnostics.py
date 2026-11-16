@@ -46,7 +46,8 @@ def invoke(device, name, args):
     """MCP transport only. Agent callers already run inside ToolExecutor."""
     backend = Path(__file__).resolve().parents[3]
     shared = backend.parent / "shared"
-    client = McpClient(sys.executable, ["-m", "app.application.it_ops.helpnet_mcp", device],
+    # UTF-8 mode like the other Helpnet helpers: -X utf8 of this process does not pass to a child.
+    client = McpClient(sys.executable, ["-X", "utf8", "-m", "app.application.it_ops.helpnet_mcp", device],
                        env={"PYTHONPATH":os.pathsep.join((str(backend), str(shared)))}, cwd=str(backend))
     support.target(device)
     try:
