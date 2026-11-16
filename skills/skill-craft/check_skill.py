@@ -61,7 +61,7 @@ def check(folder: Path, run: bool = True) -> list[tuple[bool, str]]:
     description = description.strip() if isinstance(description, str) else ""
     out.append((1 <= len(description) <= 320, f"описание от 1 до 320 знаков (сейчас {len(description)})"))
     out.append((len(description) >= 60, "описание говорит, что делает навык и когда его применять (не короче 60 знаков)"))
-    out.append((1 <= len(body) <= 8000, f"текст инструкции до 8000 знаков (сейчас {len(body)})"))
+    out.append((1 <= len(body) <= 16000, f"текст инструкции до 16000 знаков (сейчас {len(body)})"))
     out.append(("<" + "…" not in body and not re.search(r"<(какой|что на входе|куда положить|формат:|чего навык|какими словами)", body),
                 "в SKILL.md не осталось пустых мест заготовки <…>"))
     files = [p for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts and ".venv" not in p.parts and ".git" not in p.parts]

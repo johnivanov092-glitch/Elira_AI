@@ -232,3 +232,14 @@ def test_work_reminder_is_once_after_project_discovery_and_never_blocks_tools(da
     assert len(reminders) == int(discovery_tool == "project_map")
     assert all("read_file" in text and "skill_load" not in text for text in reminders)
     assert not any(e["type"] == "skills_changed" for e in events)
+
+
+def test_a_long_russian_skill_up_to_16000_characters_is_read_whole(data):
+    """John 2026-11-16: skills are not split to fit the old 8000-character limit."""
+    root = data / "skills"
+    _skill(root / "long-ru", "long-ru", body="ж" * 16_000)
+    snapshot = skills.read_package("long-ru", root / "long-ru")
+    assert len(snapshot["content"]) == 16_000
+    _skill(root / "too-long", "too-long", body="ж" * 16_001)
+    with pytest.raises(ValueError, match="instruction budget"):
+        skills.read_package("too-long", root / "too-long")

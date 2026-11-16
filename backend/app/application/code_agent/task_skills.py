@@ -33,9 +33,11 @@ BUILTIN_SKILLS = ROOT_DIR / "skills"
 SKILLS_ROOT = Path(os.getenv("ELIRA_SHARED_SKILLS_ROOT") or (DATA_DIR / "skills")).resolve()
 LEGACY_DEVELOPMENT = DATA_DIR / "skill_development"
 LEGACY_ADVISOR = DATA_DIR / "skill_advisor"
-MAX_FILE_BYTES = 24_000
-MAX_BODY_CHARS = 8_000
-MAX_ACTIVE_CHARS = 24_000
+# John 2026-11-16: a skill is read whole rather than split (about 4 s of prefill for 16 000 characters);
+# Cyrillic takes two bytes per character in UTF-8, hence the file limit is three times the text limit.
+MAX_FILE_BYTES = 48_000
+MAX_BODY_CHARS = 16_000
+MAX_ACTIVE_CHARS = 48_000
 _NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 CATALOG_ID = "elira-skill-catalog"
 CONTEXT_ID = "elira-active-skills"
