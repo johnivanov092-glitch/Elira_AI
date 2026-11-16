@@ -192,9 +192,10 @@ def _operator_script(script):
     """The operator's script runs to its end with PowerShell's default Continue (John 16.11.2026): under Stop,
     PowerShell 5.1 ended the script on the first stderr line of a native program even with 2>$null. Stop stays
     for the frame. *>&1 keeps Write-Host and warnings out of the JSON on stdout, the list keeps output written
-    before a throw, and the global exit code is read because assigning $LASTEXITCODE here would shadow it."""
+    before a throw, and the global exit code is read because assigning $LASTEXITCODE here would shadow it.
+    $private: hides the frame's variables from the script, which runs in a child scope."""
     literal = _SINGLE_QUOTES.sub(lambda match: match.group() * 2, script)
-    return ("$global:LASTEXITCODE=0;$o=[Collections.Generic.List[object]]::new();$c=0;"
+    return ("$global:LASTEXITCODE=0;$private:o=[Collections.Generic.List[object]]::new();$private:c=0;"
             "try {$ErrorActionPreference='Continue';& ([scriptblock]::Create('" + literal + "')) *>&1 | "
             "ForEach-Object {$o.Add($_)};$c=$global:LASTEXITCODE} catch {$o.Add($_);$c=1} "
             "finally {$ErrorActionPreference='Stop'};"

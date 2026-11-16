@@ -27,6 +27,8 @@ from test_helpnet_agent import DEVICE, RUN, devices  # noqa: F401  (pytest fixtu
 
 BACKEND = Path(__file__).resolve().parents[1]
 QUOTES = "'\u2018\u2019\u201a\u201b"
+# Not only Russian: any non-ASCII character broke on the way, and an English Windows has other code pages.
+MANY_SCRIPTS = "(сеть) Ёё И т Қазақстан әғқңөұүһі Größe \U0001F600"
 POWERSHELL = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
 
 # Runs as the worker's __main__ exactly like `python -m ...helpnet_mcp DEVICE`; only ssh.exe and the
@@ -94,15 +96,19 @@ def _ssh_answer(monkeypatch, returncode, stdout=b"", stderr=b""):
 
 # T1
 @pytest.mark.skipif(os.name != "nt", reason="the worker's stdin falls back to the Windows ANSI code page")
-def test_cyrillic_and_typographic_quote_reach_probe_through_a_worker_started_without_utf8(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stdio_encoding", [None, "cp1252"])  # cp1252: the ANSI page of an English Windows
+def test_non_ascii_and_typographic_quote_reach_probe_through_a_worker_started_without_utf8(
+        tmp_path, monkeypatch, stdio_encoding):
     for name in ("PYTHONUTF8", "PYTHONIOENCODING"):
         monkeypatch.delenv(name, raising=False)
+    if stdio_encoding:
+        monkeypatch.setenv("PYTHONIOENCODING", stdio_encoding)
     worker = tmp_path / "worker.py"
     worker.write_text(FAKE_SSH_WORKER, encoding="utf-8")
     _keys(tmp_path, monkeypatch)
     client = McpClient(sys.executable, [str(worker), DEVICE], cwd=str(BACKEND), env={
         "PYTHONPATH": os.pathsep.join((str(BACKEND), str(BACKEND.parent / "shared")))})
-    scripts = ("Write-Output '(сеть) Ёё И т'", 'Write-Output "It\u2019s (сеть)"')
+    scripts = (f"Write-Output '{MANY_SCRIPTS}'", 'Write-Output "It\u2019s (сеть)"')
     try:
         client.start()
         for script in scripts:
@@ -226,10 +232,16 @@ def test_throw_fails_with_its_text_and_keeps_earlier_output(local_pc):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 5.1")
-def test_clean_cyrillic_script_succeeds_with_write_host_and_typographic_quote(local_pc):
-    result, value, note = local_pc("Write-Output 'кириллица ёЁ И т (сеть)'\nWrite-Host \"It\u2019s ok\"")
+def test_clean_non_ascii_script_succeeds_with_write_host_and_typographic_quote(local_pc):
+    result, value, note = local_pc(f"Write-Output '{MANY_SCRIPTS}'\nWrite-Host \"It\u2019s ok\"")
     assert result["ok"] is True and note == "" and value["ps_errors"] == []
-    assert value["output"].splitlines() == ["кириллица ёЁ И т (сеть)", "It\u2019s ok"]
+    assert value["output"].splitlines() == [MANY_SCRIPTS, "It\u2019s ok"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 5.1")
+def test_frame_variables_are_hidden_from_the_script(local_pc):
+    result, value, _ = local_pc("if ($null -eq $o -and $null -eq $c) {'hidden'} else {'visible'}; $o = 5; $c = 7")
+    assert value["output"].split() == ["hidden"] and value["exit_code"] == 0 and result["ok"] is True
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 5.1")
