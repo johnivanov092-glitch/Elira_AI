@@ -5,6 +5,8 @@ metadata:
   title: Linux и SSH
 ---
 
+Для обслуживания Ubuntu Server, пакетов, загрузки и гостя VM прочитай [references/ubuntu-server-operations.md](references/ubuntu-server-operations.md). SSH-транспорт и целевые сценарии ниже сохраняются.
+
 1. Начни с заданной цели/симптома. Прочитай scenarios.md и выполни существующий
    admin.py. При заданном alias/hostname/IP сразу выполняй целевой сценарий без
    hosts и чтения admin.py; hosts вызывай только когда цель не задана. Служба/диск/ошибка подключения —

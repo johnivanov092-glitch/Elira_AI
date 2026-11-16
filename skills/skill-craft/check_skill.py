@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Проверка своего навыка перед «готово»: шапка и размеры как у загрузчика каталога, разделы, скрипты, самопроверка, мусор.
 
-    python check_skill.py <имя> [--skills <папка навыков>] [--no-run]
+    python check_skill.py <имя> [--skills <папка навыков>] [--no-run] [--fix-blocks]
     python check_skill.py --selftest
 
 Печатает «ok» и «ИСПРАВЬ: …» по каждому пункту. Код 0 — навык готов, 1 — есть что исправить, 2 — запуск невозможен.
+Общие блоки (текст между <!-- shared:имя --> и <!-- /shared:имя -->) сверяются с _shared/blocks/<имя>.md;
+--fix-blocks переписывает их из источника перед проверкой. Сам блок правится только в источнике.
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import subprocess
@@ -46,6 +49,18 @@ def section(body: str, title: str) -> str:
     return match.group(1) if match else ""
 
 
+def shared_blocks(folder: Path):
+    """The _shared/shared_blocks.py module above the skill folder, or None."""
+    for base in [folder, *folder.parents]:
+        module = base / "_shared" / "shared_blocks.py"
+        if module.is_file():
+            spec = importlib.util.spec_from_file_location("shared_blocks", module)
+            loaded = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(loaded)
+            return loaded
+    return None
+
+
 def check(folder: Path, run: bool = True) -> list[tuple[bool, str]]:
     name = folder.name
     out: list[tuple[bool, str]] = []
@@ -64,6 +79,15 @@ def check(folder: Path, run: bool = True) -> list[tuple[bool, str]]:
     out.append((1 <= len(body) <= 16000, f"текст инструкции до 16000 знаков (сейчас {len(body)})"))
     out.append(("<" + "…" not in body and not re.search(r"<(какой|что на входе|куда положить|формат:|чего навык|какими словами)", body),
                 "в SKILL.md не осталось пустых мест заготовки <…>"))
+    if "<!-- shared:" in body:
+        blocks = shared_blocks(folder)
+        root = blocks.blocks_root(folder) if blocks else None
+        if blocks is None or root is None:
+            out.append((False, "общие блоки: нет _shared/shared_blocks.py или _shared/blocks над папкой навыка"))
+        else:
+            found = blocks.problems(body, root)
+            out.append((not found, "общие блоки совпадают с источником" + ("" if not found else
+                        ": " + "; ".join(found) + " — запусти с --fix-blocks, сам блок правь в источнике")))
     files = [p for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts and ".venv" not in p.parts and ".git" not in p.parts]
     scripts = [p for p in files if p.suffix.lower() in SCRIPTS]
     for title in SECTIONS:
@@ -111,8 +135,22 @@ def selftest() -> int:
         (good / "SKILL.md").write_text(text.replace("## Уроки\n- 01.01.2026: создан.\n", "").replace("demo-skill\n", "other\n", 1), encoding="utf-8")
         found = [message for ok, message in check(good) if not ok]
         caught = len(found) == 3 and any("Уроки" in m for m in found) and any("рабочих" in m for m in found) and any("name" in m for m in found)
-    print("selftest:", "ok" if clean and caught else f"FAIL clean={clean} found={found}")
-    return 0 if clean and caught else 1
+        module = Path(__file__).resolve().parent.parent / "_shared" / "shared_blocks.py"
+        blocks_ok = True
+        if module.is_file():
+            shared = Path(scratch) / "_shared"
+            (shared / "blocks").mkdir(parents=True)
+            (shared / "shared_blocks.py").write_bytes(module.read_bytes())
+            (shared / "blocks" / "demo.md").write_text("Правило из источника.\n", encoding="utf-8")
+            (good / "_work.json").unlink()
+            stale = text.replace("## Уроки\n", "<!-- shared:demo -->\nСтарое правило.\n<!-- /shared:demo -->\n\n## Уроки\n")
+            (good / "SKILL.md").write_text(stale, encoding="utf-8")
+            stale_found = [m for ok, m in check(good, run=False) if not ok]
+            (good / "SKILL.md").write_text(stale.replace("Старое правило.", "Правило из источника."), encoding="utf-8")
+            fresh_found = [m for ok, m in check(good, run=False) if not ok]
+            blocks_ok = len(stale_found) == 1 and "общие блоки" in stale_found[0] and not fresh_found
+    print("selftest:", "ok" if clean and caught and blocks_ok else f"FAIL clean={clean} found={found} blocks={blocks_ok}")
+    return 0 if clean and caught and blocks_ok else 1
 
 
 def main() -> int:
@@ -121,7 +159,8 @@ def main() -> int:
     if arguments == ["--selftest"]:
         return selftest()
     run = "--no-run" not in arguments
-    arguments = [value for value in arguments if value != "--no-run"]
+    fix_blocks = "--fix-blocks" in arguments
+    arguments = [value for value in arguments if value not in ("--no-run", "--fix-blocks")]
     root = Path(__file__).resolve().parent.parent
     if "--skills" in arguments:
         index = arguments.index("--skills")
@@ -134,6 +173,18 @@ def main() -> int:
     if not folder.is_dir():
         print(f"Нет папки навыка: {folder}")
         return 2
+    if fix_blocks:
+        blocks = shared_blocks(folder)
+        root = blocks.blocks_root(folder) if blocks else None
+        skill_file = folder / "SKILL.md"
+        if blocks is None or root is None or not skill_file.is_file():
+            print("Общие блоки обновить нельзя: нет SKILL.md, _shared/shared_blocks.py или _shared/blocks")
+            return 2
+        text = skill_file.read_text(encoding="utf-8")
+        new = blocks.fill(text, root)
+        if new != text.replace("\r\n", "\n"):
+            skill_file.write_text(new, encoding="utf-8", newline="\n")
+            print("общие блоки обновлены из источника")
     results = check(folder, run)
     for ok, message in results:
         print(("ok       " if ok else "ИСПРАВЬ: ") + message)
