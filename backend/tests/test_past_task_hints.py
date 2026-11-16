@@ -85,6 +85,25 @@ def test_a_past_task_without_files_or_skill_is_not_a_hint(tmp_path: Path) -> Non
                            same_place=lambda root: True, runs_root=runs) == ""
 
 
+def test_a_skill_kept_in_a_group_is_named_with_its_path(tmp_path: Path, monkeypatch) -> None:
+    """16.11.2026: the model read data/skills/helpnet-kit-publish/SKILL.md after the skill went to _agents."""
+    from app.application.code_agent import task_skills
+
+    skills = tmp_path / "skills"
+    for folder in (skills / "weather", skills / "_agents" / "kit-publish"):
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: {folder.name}\n---\n", encoding="utf-8")
+    monkeypatch.setattr(task_skills, "SKILLS_ROOT", skills)
+    runs = tmp_path / "runs"
+    _run(runs, "kit", task="опубликуй новую редакцию клиентского комплекта Helpnet", root=tmp_path,
+         skills=["kit-publish", "weather", "gone"])
+
+    text = past_task_hints("опубликуй новую редакцию клиентского комплекта Helpnet с проверкой",
+                           same_place=lambda root: True, runs_root=runs)
+
+    assert f"навык: kit-publish ({skills / '_agents' / 'kit-publish' / 'SKILL.md'}), weather, gone" in text
+
+
 def test_short_or_generic_requests_get_no_hint(tmp_path: Path) -> None:
     runs = tmp_path / "runs"
     _run(runs, "hello", task="привет, как дела?", root=tmp_path)

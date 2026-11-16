@@ -1072,6 +1072,21 @@ def _past_tasks(runs_root: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _skill_hint(name: str) -> str:
+    """A skill kept in a "_" group (one catalog line for a rare group, John 2026-11-16) is named with its
+    SKILL.md path: from the name alone the model builds data/skills/<name>/SKILL.md, which is not there."""
+    from app.application.code_agent import task_skills  # local: task_skills is heavier and imports more
+
+    root = task_skills.SKILLS_ROOT
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or (root / name / "SKILL.md").is_file():
+        return name
+    for group in sorted(root.glob("_*")):
+        path = group / name / "SKILL.md"
+        if path.is_file():
+            return f"{name} ({path})"
+    return name
+
+
 def past_task_hints(task_text: str, *, same_place: Any, exclude_run_id: str = "",
                     runs_root: Path | None = None, limit: int = 3) -> str:
     """Up to ``limit`` earlier user tasks like this one that left something reusable.
@@ -1115,7 +1130,7 @@ def past_task_hints(task_text: str, *, same_place: Any, exclude_run_id: str = ""
         task = row["task"] if len(row["task"]) <= 140 else row["task"][:139] + "…"
         line = f"- {row['date']} «{task}» — {_PAST_STATUS.get(row['status'], row['status'])}"
         if row["skills"]:
-            line += f"; навык: {', '.join(row['skills'])}"
+            line += f"; навык: {', '.join(_skill_hint(name) for name in row['skills'])}"
         lines.append(line + (f"; файлы: {', '.join(existing)}" if existing else ""))
         if len(lines) == limit:
             break
