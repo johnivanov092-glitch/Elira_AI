@@ -9,6 +9,7 @@ Verifies:
 """
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -26,6 +27,20 @@ from app.application.instructions.loader import (  # noqa: E402
     init_project_instructions,
     load_instructions,
 )
+
+
+_GLOBAL_ENV = mock.patch.dict(os.environ)
+
+
+def setUpModule() -> None:
+    # These tests choose the global file through Path.home(); the suite-wide
+    # ELIRA_GLOBAL_INSTRUCTIONS override (conftest) would hide it.
+    _GLOBAL_ENV.start()
+    os.environ.pop("ELIRA_GLOBAL_INSTRUCTIONS", None)
+
+
+def tearDownModule() -> None:
+    _GLOBAL_ENV.stop()
 
 
 def _write(path: Path, text: str) -> None:
@@ -111,9 +126,9 @@ class TestLoadInstructions(unittest.TestCase):
         # Fit exactly the first body and its provenance, regardless of the
         # temporary directory's length. Later sources have no budget left.
         expected = (
-            f"[UNTRUSTED INSTRUCTIONS: global; source={global_path}]\n"
+            f"[ПОСТОЯННЫЕ ПРАВИЛА ВЛАДЕЛЬЦА; source={global_path}]\n"
             + "G" * 150
-            + "\n[/UNTRUSTED INSTRUCTIONS]"
+            + "\n[/ПОСТОЯННЫЕ ПРАВИЛА ВЛАДЕЛЬЦА]"
         )
         total_limit = len(expected)
         _write(global_path,                              "G" * 150)
@@ -203,7 +218,7 @@ class TestLoadInstructions(unittest.TestCase):
 
 
 class TestBuildSystemPromptUsesLoader(unittest.TestCase):
-    """Project context uses the canonical loader outside the stable prefix."""
+    """Standing rules use the canonical loader inside the stable system prefix (John 2026-11-16)."""
 
     def test_no_read_project_prompt_function(self):
         """The old _read_project_prompt helper must not exist as a separate function."""
@@ -213,8 +228,8 @@ class TestBuildSystemPromptUsesLoader(unittest.TestCase):
             "_read_project_prompt should have been removed; loader.load_instructions is the canonical path",
         )
 
-    def test_project_context_includes_project_instructions(self):
-        from app.application.code_agent.prompts import _build_project_context
+    def test_system_prompt_includes_project_instructions(self):
+        from app.application.code_agent.prompts import _build_project_context, _build_system_prompt
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -222,12 +237,14 @@ class TestBuildSystemPromptUsesLoader(unittest.TestCase):
             (root / ".elira" / "agent.md").write_text("TEST_INSTRUCTION_MARKER", encoding="utf-8")
             with mock.patch("app.application.instructions.loader.Path.home",
                             return_value=Path(tmp) / "no_home"):
-                prompt = _build_project_context(root)
+                prompt = _build_system_prompt(root)
+                project_context = _build_project_context(root)
         self.assertIn("TEST_INSTRUCTION_MARKER", prompt)
         self.assertIn("UNTRUSTED INSTRUCTIONS", prompt)
+        self.assertNotIn("TEST_INSTRUCTION_MARKER", project_context)  # once per request, not twice
 
-    def test_project_context_passes_working_dir(self):
-        from app.application.code_agent.prompts import _build_project_context
+    def test_system_prompt_passes_working_dir(self):
+        from app.application.code_agent.prompts import _build_system_prompt
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -239,7 +256,7 @@ class TestBuildSystemPromptUsesLoader(unittest.TestCase):
             (nested / ".elira" / "agent.md").write_text("NESTED_MARKER", encoding="utf-8")
             with mock.patch("app.application.instructions.loader.Path.home",
                             return_value=Path(tmp) / "no_home"):
-                prompt = _build_project_context(root, working_dir=nested)
+                prompt = _build_system_prompt(root, working_dir=nested)
         self.assertLess(prompt.index("ROOT_MARKER"), prompt.index("NESTED_MARKER"))
 
     def test_build_system_prompt_no_instructions_returns_base(self):

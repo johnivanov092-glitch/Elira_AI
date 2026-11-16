@@ -40,8 +40,8 @@ from app.application.code_agent.task_guidance import (
     DELIVERY_GUIDANCE, task_guidance_blocks,
 )
 from app.application.code_agent.task_skills import (
-    CATALOG_ID, CONTEXT_ID, SkillContext,
-    catalog_context, insert_skill_context, skill_for_path,
+    ATTACH_PC_CHAT, CATALOG_ID, CONTEXT_ID, SkillContext,
+    attach_index, catalog_context, insert_skill_context, skill_for_path,
 )
 
 
@@ -58,6 +58,8 @@ _REGULAR_WORK = re.compile(
     re.IGNORECASE)
 PromptBuilder = Callable[..., str]
 REQUEST_CONTEXT_ID = "request-context"
+# John 2026-11-16: «много действий» for the experience note is 25 executed tool calls.
+EXPERIENCE_HINT_ACTIONS = 25
 
 
 @dataclass(frozen=True)
@@ -91,7 +93,7 @@ def build_initial_turn(
         if (name := _schema_tool_name(schema))
     ))
     system_prompt = system_prompt_builder(
-        root, model_name=model, profile_name=profile_name,
+        root, working_dir=working_dir, model_name=model, profile_name=profile_name,
     )
     request_context = turn_context_builder(
         root, working_dir=working_dir, active_tools=initial_tools,
@@ -189,6 +191,11 @@ class TurnContext:
         self.working_set = FileWorkingSet(root=root, working_dir=working_dir)
         self.script_hint_sent = False
         self.regular_work_hint_sent = False
+        self.experience_hint_sent = False
+        self.executed_actions = 0
+        self.skill_events: list[dict[str, Any]] = []
+        self._attach: dict[str, list[str]] = {}
+        self._attach_seen: set[str] = set()
         # The turns before this run's request (and the summaries of still older ones).
         request = max((index for index, message in enumerate(messages)
                        if message.get("role") == "user" and not is_runtime_block(message)), default=len(messages))
@@ -232,6 +239,14 @@ class TurnContext:
             except (OSError, ValueError) as exc:
                 raise SkillRestoreError(str(exc)) from exc
         self.catalog = catalog_context()
+        try:
+            self._attach = attach_index()
+        except Exception as exc:  # noqa: BLE001 - a broken catalog leaves skills to the model, as before
+            logger.info("Skill attach declarations unavailable: %s", exc)
+            self._attach = {}
+        from app.application.it_ops.helpnet_agent import device_for_root
+        if device_for_root(self.root):
+            self.attach_skills(ATTACH_PC_CHAT, step=0)
         # Only a new chat needs earlier tasks: an ongoing chat has them in its history,
         # and a hint that changes between its requests would break the prompt prefix.
         new_chat = not any(message.get("role") in {"user", "assistant"} and not is_runtime_block(message)
@@ -247,6 +262,37 @@ class TurnContext:
         self.awaiting_input_replies: list[str] = []
         self.user_input_policy_applied = False
 
+
+    def attach_skills(self, condition: str, *, step: int) -> None:
+        """Pin the skills that declared `condition` in their header (plan О3, John 2026-11-16).
+
+        Measured 16.11.2026: the model opened the PC-chat skill in 0 of 192 PC chats.
+        The skill itself says where it applies; the engine pins it with the model's
+        own mechanism and budget. Journal events say what was pinned and what did not
+        fit, and why.
+        """
+        if condition in self._attach_seen:
+            return
+        self._attach_seen.add(condition)
+        names = self._attach.get(condition) or []
+        if not names:
+            return
+        pinned, skipped = self.skills.attach(condition, names)
+        if pinned:
+            self.skill_events.append({"type": "skills_changed", "step": step, "attached": pinned,
+                                      "condition": condition, "active_skills": self.skills.snapshots()})
+        for item in skipped:
+            logger.info("Skill %s not attached for %s: %s", item["skill"], condition, item["reason"])
+            self.skill_events.append({"type": "skill_attach_skipped", "step": step, **item})
+
+    def attach_skills_for_tool(self, name: str, *, step: int) -> None:
+        """The first call of a tool in this run pins the skills declared `tool:<name>`."""
+        if name:
+            self.attach_skills(f"tool:{name}", step=step)
+
+    def take_skill_events(self) -> list[dict[str, Any]]:
+        events, self.skill_events = self.skill_events, []
+        return events
 
     def script_skill_hint(self, *, name: str, args: dict, ok: bool) -> str:
         """One note per run when a chat writes a script outside the skills folder.
@@ -299,6 +345,34 @@ class TurnContext:
         return (f"[Заметка Elira] Пользователь назвал эту работу повторяющейся («{' '.join(said.group(0).split())}»). "
                 "В новом чате ты не вспомнишь её условия и формат. Найди в каталоге навык именно про эту работу и "
                 f"сделай задачу им; такого нет — {how} и выполни задачу его скриптом. Результат нужен в этом же ответе.")
+
+    def experience_hint(self, *, ok: bool) -> str:
+        """One note per run once the work took many actions with no skill of its own.
+
+        John 2026-11-16: «пусть она сделает 50–100 шагов в новой задаче; если результат
+        положительный, в следующие разы она будет делать это быстро и качественно». The
+        threshold is his (EXPERIENCE_HINT_ACTIONS). A skill the engine attached (the PC-chat
+        skill, a tool's skill) is the environment, not the way of this work, so it does not
+        count. Also in a Helpnet PC chat, where client details stay out of the skill. Counts
+        every executed call; the note rides on a successful result and never blocks.
+        """
+        from app.application.code_agent import task_skills
+        from app.application.it_ops.helpnet_agent import device_for_root
+
+        self.executed_actions += 1
+        if (self.experience_hint_sent or not ok or self.executed_actions < EXPERIENCE_HINT_ACTIONS
+                or self.skills.has_read_skill()):
+            return ""
+        self.experience_hint_sent = True
+        guide = task_skills.SKILLS_ROOT / "skill-craft" / "SKILL.md"
+        how = (f"по навыку skill-craft (read_file {guide})" if guide.is_file()
+               else f"в {task_skills.SKILLS_ROOT}\\<имя>\\ (SKILL.md с описанием и скрипт)")
+        client = (" Сведения о клиенте и его ПК (имена, адреса, пароли, ключи) в навык не пиши — только способ работы."
+                  if device_for_root(self.root) else " Сведения о клиентах в навык не пиши.")
+        return (f"[Заметка Elira] Задача заняла уже {self.executed_actions} шагов без навыка. Доведи её до результата. "
+                f"Если пользователь подтвердит результат, сохрани рабочий путь навыком {how}: что сработало, "
+                "что не сработало, как проверить результат — тогда в следующий раз эта работа пойдёт быстрее."
+                + client)
 
     def _past_task_hints(self) -> str:
         """1-3 earlier tasks of this project, or of the chat sandbox for chats."""

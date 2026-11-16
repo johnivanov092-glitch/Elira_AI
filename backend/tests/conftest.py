@@ -23,6 +23,9 @@ os.environ["ELIRA_SKILLS_ROOT"] = str(_REPO_ROOT / "skills")
 _TEST_DATA_DIR = tempfile.TemporaryDirectory(prefix="elira-pytest-data-")
 os.environ["ELIRA_DATA_DIR"] = _TEST_DATA_DIR.name
 os.environ["ELIRA_AGENT_RUNS_DIR"] = os.path.join(_TEST_DATA_DIR.name, "agent-runs")
+# The owner's real ~/.elira/agent.md goes into every request (John 2026-11-16): the suite
+# must not depend on it. A test that wants the global file sets or removes this itself.
+os.environ["ELIRA_GLOBAL_INSTRUCTIONS"] = os.path.join(_TEST_DATA_DIR.name, "no-home", ".elira", "agent.md")
 
 # Tests import route modules during collection; those imports can load
 # backend/.env.local via app.main. Pin these first so load_dotenv(...,

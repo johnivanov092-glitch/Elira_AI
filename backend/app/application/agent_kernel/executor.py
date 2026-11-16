@@ -5,7 +5,8 @@ Flow per call:
      output sizing; it is not a second authorization layer.
   2. Workflow permission — the selected UI mode either authorizes the exact call
      or returns a structured request for that UI. There is no second
-     approval database or provider-specific approval channel.
+     approval database or provider-specific approval channel. Deletion asks
+     in every mode, bypass included (John 2026-11-16).
   3. Dispatch via caller-supplied dispatch_fn.
   4. Truncate text output to max_output_chars.
   5. Emit tool.executed to the event bus.
@@ -21,7 +22,10 @@ import hashlib
 import hmac
 import json
 import logging
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import Any, Callable
 
 from app.application.agent_kernel.tool_result import ensure_tool_result
@@ -86,21 +90,72 @@ class ToolExecutionResult:
     error: str | dict[str, Any] | None = None
 
 
+# Scripts a run wrote with deletion inside (John 2026-11-16): running one asks like
+# the deletion itself. Run-local memory of this process, a few recent runs only.
+_FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file", "ssh_write", "ssh_replace"})
+# Files that are run; a note or a README that mentions `rm` is only read. No suffix: a Linux script.
+_SCRIPT_SUFFIXES = frozenset({"", ".ps1", ".psm1", ".bat", ".cmd", ".sh", ".bash", ".py", ".js",
+                              ".vbs", ".sql", ".rb", ".pl"})
+_WRITTEN_SCRIPT_RUNS = 64
+_written_scripts: "OrderedDict[str, dict[str, tuple[str, ...]]]" = OrderedDict()
+_written_scripts_lock = threading.Lock()
+
+
+def written_deletion_scripts(run_id: str) -> dict[str, tuple[str, ...]]:
+    """File name → deletion fragments of the files this run wrote with deletion in them."""
+    with _written_scripts_lock:
+        return dict(_written_scripts.get(str(run_id or "")) or {})
+
+
+def _remember_written_script(request: ToolExecutionRequest, raw: dict[str, Any]) -> None:
+    if request.tool_name not in _FILE_WRITE_TOOLS or not raw.get("ok") or not request.run_id:
+        return
+    path = str(request.args.get("path") or raw.get("touched_path") or "")
+    name = PurePosixPath(path.replace("\\", "/")).name
+    if not name or PurePosixPath(name).suffix.lower() not in _SCRIPT_SUFFIXES:
+        return
+    content = raw.get("new_content")
+    if not isinstance(content, str):
+        content = str(request.args.get("content") or request.args.get("new") or "")
+    from app.application.agent_kernel.impact_policy import deletion_fragments
+
+    fragments = deletion_fragments(content)
+    with _written_scripts_lock:
+        scripts = _written_scripts.setdefault(request.run_id, {})
+        _written_scripts.move_to_end(request.run_id)
+        if fragments:
+            scripts[name] = fragments
+        elif request.tool_name != "ssh_replace":  # a partial remote edit cannot clear the file
+            scripts.pop(name, None)
+        while len(_written_scripts) > _WRITTEN_SCRIPT_RUNS:
+            _written_scripts.popitem(last=False)
+
+
+def deletion_in_request(request: ToolExecutionRequest) -> tuple[str, ...]:
+    """What this call deletes, for the approval card; empty when it deletes nothing."""
+    from app.application.agent_kernel.impact_policy import deletion_for_tool_call
+
+    return deletion_for_tool_call(
+        request.tool_name, request.args, written_deletion_scripts(request.run_id),
+    )
+
+
 def permission_mode_auto_approves(request: ToolExecutionRequest) -> bool:
     """Return whether the Workflow UI permission already authorizes this call.
 
     ``bypass`` is the workflow run's blanket product-level authorization. It
     does not manufacture a Windows token, but it removes internal approval,
-    activation, scope, asset and risk-classification gates.
+    activation, scope, asset and risk-classification gates — all except
+    deletion, which asks the operator in every mode (John 2026-11-16).
     """
     if request.workflow_approved:
         return True
     mode = str(request.permission_mode or "ask").strip().lower()
-    if mode == "bypass":
-        # Bypass is an explicit blanket authorization from Workflow UI. Its
-        # meaning must not depend on registry metadata or a classifier import.
-        return True
     try:
+        if mode == "bypass":
+            # Bypass is an explicit blanket authorization from Workflow UI. Its
+            # meaning does not depend on registry metadata; only deletion asks.
+            return not deletion_in_request(request)
         from app.application.tool_registry.runtime import get_tool
         from app.application.agent_kernel.impact_policy import (
             AUTO,
@@ -121,7 +176,9 @@ def permission_mode_auto_approves(request: ToolExecutionRequest) -> bool:
         return decide_approval(
             mode,
             channel,
-            evidence_for_tool_call(request.tool_name, request.args),
+            evidence_for_tool_call(
+                request.tool_name, request.args, written_deletion_scripts(request.run_id),
+            ),
             is_change=is_change,
         ) == AUTO
     except Exception:
@@ -165,12 +222,25 @@ def execute_tool(
         from app.core.redaction import redact_secrets
 
         display_args = redact_secrets(request.args)
+        try:
+            deletion = deletion_in_request(request)
+        except Exception:
+            logger.warning("deletion classification failed", exc_info=True)
+            deletion = ()
+        message = (
+            f"Подтвердить действие {tool_name} с аргументами: "
+            f"{json.dumps(display_args, ensure_ascii=False)}"
+        )
+        if deletion:
+            # The card says what will be deleted; «Нет» is an ordinary refusal of this call.
+            message = (
+                f"Удаление — нужно ваше «Да» в любом режиме. {tool_name} удалит: "
+                + "; ".join(redact_secrets(list(deletion)))
+                + ". " + message
+            )
         request_spec = {
             "kind": "approval",
-            "message": (
-                f"Подтвердить действие {tool_name} с аргументами: "
-                f"{json.dumps(display_args, ensure_ascii=False)}"
-            ),
+            "message": message,
             "schema": {
                 "x-elira-tool": {
                     "name": tool_name,
@@ -231,6 +301,10 @@ def execute_tool(
     raw = _result_box.get("raw", {"ok": False, "text": "ERROR: tool returned no result", "error": "no_result"})
 
     raw = ensure_tool_result(raw, source=f"tool {tool_name!r}")
+    try:
+        _remember_written_script(request, raw)
+    except Exception:
+        logger.warning("written script classification failed", exc_info=True)
 
     # Normalise: callers expect a "text" key for LLM feedback
     if "text" not in raw:

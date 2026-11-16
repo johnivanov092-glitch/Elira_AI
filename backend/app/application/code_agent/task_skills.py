@@ -41,6 +41,11 @@ MAX_ACTIVE_CHARS = 48_000
 _NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 CATALOG_ID = "elira-skill-catalog"
 CONTEXT_ID = "elira-active-skills"
+ATTACH_PC_CHAT = "pc-chat"
+_ATTACH_TOOL = re.compile(r"tool:[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}")
+# A snapshot's reason says how it was pinned: the model's own read, or the engine.
+READ_REASON = "прочитан SKILL.md"
+ATTACH_REASON_PREFIX = "подключён движком: "
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -167,6 +172,7 @@ def read_package(name: str, directory: Path) -> dict[str, str]:
         raise ValueError("Skill description must contain 1-320 characters")
     if not isinstance(title, str) or not 1 <= len(title.strip()) <= 80:
         raise ValueError("Skill title must contain 1-80 characters")
+    attach = _attach_conditions(extra.get("attach", []))
     # The journal redacts audit data. Normalize once BEFORE hashing/using the
     # instruction so credential-shaped examples cannot corrupt Resume hashes.
     body = redact_text(body.strip())
@@ -174,7 +180,24 @@ def read_package(name: str, directory: Path) -> dict[str, str]:
         raise ValueError("Skill body is empty or exceeds the instruction budget")
     return {"name": name, "title": title.strip(), "description": description.strip(),
             "content": body, "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
-            "directory": str(directory), "path": str(path)}
+            "directory": str(directory), "path": str(path), "attach": attach}
+
+
+def _attach_conditions(raw: Any) -> list[str]:
+    """`metadata.attach` of SKILL.md: where the engine pins the skill without a read.
+
+    John 2026-11-16 (plan О3): `pc-chat` — a Helpnet PC chat; `tool:<name>` — the
+    first call of that tool in a run. What attaches where changes in the skill's
+    header, without a build.
+    """
+    items = [raw] if isinstance(raw, str) else raw
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        raise ValueError("Skill metadata.attach must be a list of conditions")
+    conditions = [item.strip() for item in items]
+    for condition in conditions:
+        if condition != ATTACH_PC_CHAT and not _ATTACH_TOOL.fullmatch(condition):
+            raise ValueError(f"Unknown skill attach condition: {condition!r} (pc-chat or tool:<name>)")
+    return list(dict.fromkeys(conditions))
 
 
 def discover_skills() -> dict[str, Any]:
@@ -190,11 +213,20 @@ def discover_skills() -> dict[str, Any]:
                             if item.is_dir() and not item.name.startswith((".", "_"))):
         try:
             skill = read_package(directory.name, directory)
-            skills.append({key: skill[key] for key in ("name", "title", "description", "path")})
+            skills.append({key: skill[key] for key in ("name", "title", "description", "path", "attach")})
         except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as exc:
             logger.warning("Invalid skill %s: %s", directory.name, exc)
             errors.append({"name": directory.name, "error": str(exc)})
     return {"skills": skills, "errors": errors}
+
+
+def attach_index() -> dict[str, list[str]]:
+    """Condition → the skills whose SKILL.md header declares it (`metadata.attach`)."""
+    index: dict[str, list[str]] = {}
+    for item in discover_skills()["skills"]:
+        for condition in item.get("attach") or ():
+            index.setdefault(condition, []).append(item["name"])
+    return index
 
 
 def skill_for_path(path: Any) -> str | None:
@@ -264,7 +296,30 @@ class SkillContext:
         name = skill_for_path(path)
         if name is None:
             return False
-        return self.activate(read_package(name, SKILLS_ROOT / name), "прочитан SKILL.md", refresh=True)
+        return self.activate(read_package(name, SKILLS_ROOT / name), READ_REASON, refresh=True)
+
+    def attach(self, condition: str, names: list[str]) -> tuple[list[str], list[dict[str, str]]]:
+        """Pin the skills `names` that declared `condition` (plan О3, John 2026-11-16).
+
+        The same snapshot and the same budget as a skill the model read. A skill that
+        does not fit is not pinned; the caller journals why. Returns (pinned, skipped).
+        """
+        pinned: list[str] = []
+        skipped: list[dict[str, str]] = []
+        for name in names:
+            if name in self._active:
+                continue
+            try:
+                if self.activate(read_package(name, SKILLS_ROOT / name), ATTACH_REASON_PREFIX + condition):
+                    pinned.append(name)
+            except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+                skipped.append({"skill": name, "condition": condition, "reason": str(exc)})
+        return pinned, skipped
+
+    def has_read_skill(self) -> bool:
+        """A skill the model chose and read itself, not one the engine attached."""
+        return any(not str(item.get("reason") or "").startswith(ATTACH_REASON_PREFIX)
+                   for item in self._active.values())
 
     def snapshots(self) -> list[dict[str, Any]]:
         return deepcopy(list(self._active.values()))
@@ -319,6 +374,7 @@ def insert_skill_context(messages: list[dict[str, Any]], content: str, message_i
     return result
 
 
-__all__ = ["BUILTIN_SKILLS", "CATALOG_ID", "CONTEXT_ID", "SKILLS_ROOT", "SkillContext", "catalog_context",
+__all__ = ["ATTACH_PC_CHAT", "BUILTIN_SKILLS", "CATALOG_ID", "CONTEXT_ID", "SKILLS_ROOT", "SkillContext",
+           "attach_index", "catalog_context",
            "discover_skills", "ensure_skills_root", "insert_skill_context", "read_package", "skill_for_path",
            "snapshot_history"]

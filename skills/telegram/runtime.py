@@ -203,6 +203,10 @@ _VOICE_TIMEOUT = 600
 # One task per chat runs beside the poll loop, so /stop arrives while it works.
 _active: dict[int, dict[str, Any]] = {}
 _active_lock = threading.Lock()
+# John 2026-11-16: deletion asks in every mode, bypass included. In Telegram nobody sees the
+# app's Workflow tray, so the question comes here and the owner's next text message answers it.
+_APPROVE_WORDS = frozenset({"да", "yes", "ok", "ок", "удаляй", "удали", "давай", "можно", "подтверждаю"})
+_APPROVAL_TEXT_LIMIT = 1500
 
 
 def _spawn(target) -> None:
@@ -339,6 +343,48 @@ def _history(turns: list[dict[str, Any]]) -> tuple[list[dict[str, str]], list[di
     return history, list(refs.values())
 
 
+def _approval_asker(token: str, chat_id: int, status: "_StatusLine"):
+    """The run's observer: the status line, plus an approval card sent to the owner as a question."""
+    def observe(event: dict[str, Any]) -> None:
+        status.event(event)
+        request = event.get("request") if isinstance(event.get("request"), dict) else {}
+        response_id = str(event.get("response_id") or "")
+        if (event.get("type") != "workflow_request" or event.get("status") != "waiting_approval"
+                or request.get("kind") != "approval" or not response_id):
+            return
+        with _active_lock:
+            entry = _active.get(chat_id)
+            if entry is None:
+                return
+            entry["approval"] = response_id
+        what = str(request.get("message") or "Элира просит подтвердить действие.")
+        if len(what) > _APPROVAL_TEXT_LIMIT:
+            what = what[:_APPROVAL_TEXT_LIMIT] + "…"
+        send_message(token, chat_id, f"❓ {what}\n\nОтветьте «да» — выполнить. Любой другой ответ — отказ, "
+                                     "Элира пойдёт другим путём. /stop — остановить задачу.", "")
+    return observe
+
+
+def _answer_approval(token: str, chat_id: int, text: str) -> bool:
+    """The owner's text after an approval question is its answer, not a new task."""
+    with _active_lock:
+        entry = _active.get(chat_id)
+        response_id = entry.pop("approval", "") if entry is not None else ""
+    if not response_id:
+        return False
+    from app.application.code_agent.run_control import submit_workflow_response
+
+    accepted = text.strip().lower().strip(" .!") in _APPROVE_WORDS
+    delivered = submit_workflow_response(response_id, "accept" if accepted else "decline")
+    log_message(chat_id, "cmd", f"approval {'accept' if accepted else 'decline'}")
+    if not delivered:
+        send_message(token, chat_id, "Этот вопрос уже не ждёт ответа.", "")
+    else:
+        send_message(token, chat_id, "✅ Подтверждено, выполняю." if accepted
+                     else "⛔ Не выполняю — Элира выберет другой путь.", "")
+    return True
+
+
 def _owner_turn(token: str, chat_id: int, text: str, *, shown: str | None = None,
                 refs: list[dict[str, Any]] | None = None, run_id: str | None = None,
                 status: "_StatusLine | None" = None) -> None:
@@ -368,7 +414,8 @@ def _owner_turn(token: str, chat_id: int, text: str, *, shown: str | None = None
                            memory_query=text, session_id=session_id, agent_id="telegram", history=history,
                            permission_mode="bypass", use_memory=get_config_value("use_memory", "true") == "true",
                            # John 2026-10-12: in Telegram Elira always thinks "low" («Коротко»), as the app's chat chip.
-                           reasoning_effort=_REASONING, on_event=status.event, code_agent_run_id=run_id,
+                           reasoning_effort=_REASONING, on_event=_approval_asker(token, chat_id, status),
+                           code_agent_run_id=run_id,
                            base_tools=with_resource_tools(_CODE_AGENT_BASE_TOOLS) if all_refs else None,
                            resource_refs=all_refs or None)
     except Exception as exc:
@@ -518,6 +565,9 @@ def process_message(token: str, message: dict[str, Any]) -> None:
             _stop(token, chat_id)
         else:
             handle_command(token, chat_id, text, owner=owner)
+        return
+
+    if owner and text and not attachment and _answer_approval(token, chat_id, text):
         return
 
     if attachment and attachment[0] == "file" and not owner:

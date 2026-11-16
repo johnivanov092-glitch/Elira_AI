@@ -106,16 +106,39 @@ def _persona_section(model_name: str = "", profile_name: str = DEFAULT_PROFILE) 
     return prompt.strip()
 
 
+def standing_rules(project_root: Path, working_dir: Path | str | None = None) -> str:
+    """The standing rules of `.elira/agent.md`, read from disk for this request.
+
+    John 2026-11-16: behaviour rules change by editing a file, without a build, and
+    reach every request of every chat (no project, project, Helpnet PC chat). They sit
+    in the stable system prefix, so the model server's prefix cache holds until the
+    file changes. A PC chat reads the owner's global file and the one file of all PC
+    chats in the Helpnet data folder, never a file in the client's working folder.
+    """
+    from app.application.instructions.loader import load_instructions
+    from app.application.it_ops.helpnet_agent import device_for_root
+
+    if device_for_root(project_root):
+        from app.core.data_files import data_subdir
+
+        return load_instructions(project_root, pc_chats_root=data_subdir("helpnet_workspace"))
+    return load_instructions(project_root, working_dir=working_dir)
+
+
 def _build_base_system_prompt(
     project_root: Path,
     active_tools: tuple[str, ...] | list[str] | None = None,
     model_name: str = "",
     profile_name: str = DEFAULT_PROFILE,
+    working_dir: Path | str | None = None,
 ) -> str:
     # Root, schemas and task data belong after history, never in this prefix.
-    return BASE_SYSTEM_PROMPT_TEMPLATE.format(
+    # The standing rules change only when their file is edited: prefix-stable.
+    prompt = BASE_SYSTEM_PROMPT_TEMPLATE.format(
         persona_section=_persona_section(model_name, profile_name),
     )
+    rules = standing_rules(project_root, working_dir)
+    return f"{prompt}\n\n--- Instructions (.elira/agent.md) ---\n{rules}" if rules else prompt
 
 
 def _build_system_prompt(
@@ -130,6 +153,7 @@ def _build_system_prompt(
 ) -> str:
     return _build_base_system_prompt(
         project_root, active_tools=active_tools, model_name=model_name, profile_name=profile_name,
+        working_dir=working_dir,
     )
 
 
@@ -209,18 +233,18 @@ def _build_turn_context(
 
 
 def _build_project_context(project_root: Path, working_dir: Path | str | None = None) -> str:
-    """Project instructions/facts are loaded once when project tools are activated."""
+    """Project facts are loaded once when project tools are activated.
+
+    The project's `.elira/agent.md` is not here: it is part of the standing rules in
+    every request's system prefix (`standing_rules`, John 2026-11-16).
+    """
     from app.application.it_ops.helpnet_agent import device_for_root, instructions
     device = device_for_root(project_root)
     if device:
         return instructions(device)
-    from app.application.instructions.loader import load_instructions
     from app.application.projects.scope import project_scope_id as _scope_id
 
     parts: list[str] = []
-    instructions = load_instructions(project_root, working_dir=working_dir)
-    if instructions:
-        parts.append("--- Instructions (.elira/agent.md) ---\n" + instructions)
 
     # Inject accepted MemoryCandidate entries for this project into the prompt.
     try:

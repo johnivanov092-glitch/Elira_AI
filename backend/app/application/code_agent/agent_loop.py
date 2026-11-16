@@ -622,6 +622,8 @@ def _stream_code_agent_core(
             yield {"type": "done", "ok": False, "steps": 0, "stop_reason": "error",
                    "error_code": "skill_restore_failed", "error": str(exc), "resumable": False}
             return
+        # Skills whose header says they attach here (a PC chat): pinned before the first model turn.
+        yield from turn_context.take_skill_events()
 
         while True:
             step += 1
@@ -1379,6 +1381,9 @@ def _stream_code_agent_core(
                 tool_meta, _skill_snapshot_changed, _skill_receipt = turn_context.activate_skill_result(
                     name=name, args=parsed_args, tool_meta=tool_meta, status=_exec_result.status,
                 )
+                # The first call of a tool pins the skills that declared `tool:<name>`.
+                turn_context.attach_skills_for_tool(name, step=step)
+                yield from turn_context.take_skill_events()
                 _runtime_activation_snapshot: dict[str, Any] | None = None
                 if str(tool_meta.get("status") or "").strip() in RUNTIME_WORKFLOW_STATUSES:
                     workflow_result = yield from run_runtime_workflow(
@@ -1432,6 +1437,9 @@ def _stream_code_agent_core(
                 _page_text = text_result if _read_page is not None else ""
                 script_hint = (turn_context.script_skill_hint(name=name, args=parsed_args, ok=_tool_ok)
                                or turn_context.regular_work_hint(ok=_tool_ok))
+                # Counted on every executed call, so it is evaluated apart from the two above.
+                experience_hint = turn_context.experience_hint(ok=_tool_ok)
+                script_hint = "\n\n".join(part for part in (script_hint, experience_hint) if part)
                 if script_hint:
                     text_result += "\n\n" + script_hint
                     tool_meta["text"] = text_result

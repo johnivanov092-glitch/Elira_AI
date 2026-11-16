@@ -6,6 +6,9 @@ Load order (least specific → most specific):
   3. <project_root>/.elira/agent.local.md
   4. <project_root>/<subdir>/.elira/agent.md up to working_dir
 
+A Helpnet PC chat reads (1) and one file shared by all PC chats in the Helpnet
+server data, never a file in the client's own working folder.
+
 Limits:
   - 4 000 chars per file (excess truncated silently)
   - 12 000 chars total across all files
@@ -13,10 +16,16 @@ Limits:
 Deduplication:
   - Files with identical SHA-256 content hash are skipped so copy-pasted
     blocks don't get injected twice.
+
+John 2026-11-16: these are the standing rules of behaviour — changed by editing
+the file, without a build — and reach the model in every request of every chat.
+The owner's own files (global, PC chats) are his rules; a project's files may
+come from anyone and stay marked untrusted.
 """
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -29,11 +38,20 @@ _DEFAULT_PROJECT_INSTRUCTIONS = """# Project instructions
 Write project-specific instructions for the local agent here.
 Keep this file short, factual, and safe to quote in prompts.
 """
+# Another place for the owner's global file (a service account's home differs; the
+# test suite points it at an empty folder so a real file never changes its prompts).
+GLOBAL_INSTRUCTIONS_ENV = "ELIRA_GLOBAL_INSTRUCTIONS"
+
+
+def _global_instructions_path() -> Path:
+    override = os.getenv(GLOBAL_INSTRUCTIONS_ENV, "").strip()
+    return Path(override).expanduser() if override else Path.home() / _INSTRUCTION_FILENAME
+
 
 # (label, path_factory) — evaluated lazily so Path.home() isn't called at
 # import time (helps with testability).
 _SOURCES: list[tuple[str, object]] = [
-    ("global",  lambda root: Path.home() / _INSTRUCTION_FILENAME),
+    ("global",  lambda root: _global_instructions_path()),
     ("project", lambda root: root / _INSTRUCTION_FILENAME),
     ("local",   lambda root: root / _LOCAL_INSTRUCTION_FILENAME),
 ]
@@ -96,6 +114,9 @@ def _display_source(project_root: Path, path: Path) -> str:
         return str(path)
 
 
+_OWNER_LABELS = frozenset({"global", "pc-chats"})
+
+
 def _format_untrusted_block(
     *,
     label: str,
@@ -105,16 +126,30 @@ def _format_untrusted_block(
     budget: int,
 ) -> str:
     source = _display_source(project_root, path)
-    prefix = f"[UNTRUSTED INSTRUCTIONS: {label}; source={source}]\n"
-    suffix = "\n[/UNTRUSTED INSTRUCTIONS]"
+    if label in _OWNER_LABELS:
+        prefix = f"[ПОСТОЯННЫЕ ПРАВИЛА ВЛАДЕЛЬЦА; source={source}]\n"
+        suffix = "\n[/ПОСТОЯННЫЕ ПРАВИЛА ВЛАДЕЛЬЦА]"
+    else:
+        prefix = f"[UNTRUSTED INSTRUCTIONS: {label}; source={source}]\n"
+        suffix = "\n[/UNTRUSTED INSTRUCTIONS]"
     body_budget = budget - len(prefix) - len(suffix)
     if body_budget <= 0:
         return ""
     return prefix + content[:body_budget] + suffix
 
 
-def _instruction_sources(project_root: Path, working_dir: Path | str | None = None) -> list[tuple[str, Path]]:
+def _instruction_sources(
+    project_root: Path,
+    working_dir: Path | str | None = None,
+    *,
+    pc_chats_root: Path | None = None,
+) -> list[tuple[str, Path]]:
     root = _resolve_project_root(project_root)
+    if pc_chats_root is not None:
+        # The client's working folder is written by the agent itself: its files are
+        # never the operator's rules. One file serves every PC chat.
+        return [("global", _SOURCES[0][1](root)),  # type: ignore[operator]
+                ("pc-chats", Path(pc_chats_root) / _INSTRUCTION_FILENAME)]
     sources: list[tuple[str, Path]] = []
     for label, path_fn in _SOURCES:
         sources.append((label, path_fn(root)))  # type: ignore[operator]
@@ -125,20 +160,27 @@ def _instruction_sources(project_root: Path, working_dir: Path | str | None = No
     return sources
 
 
-def load_instructions(project_root: Path | str, working_dir: Path | str | None = None) -> str:
+def load_instructions(
+    project_root: Path | str,
+    working_dir: Path | str | None = None,
+    *,
+    pc_chats_root: Path | str | None = None,
+) -> str:
     """Return merged instruction text for *project_root*.
 
     Reads instruction files from global, project, local, and optional
-    project-relative working_dir scopes. Content is marked as untrusted with
-    provenance, deduplicated by SHA-256 content hash, and capped by budget.
-    Returns an empty string if none of the files exist.
+    project-relative working_dir scopes; for a Helpnet PC chat
+    (``pc_chats_root``) from global and the one file of all PC chats. Content
+    carries its provenance, is deduplicated by SHA-256 content hash, and is
+    capped by budget. Returns an empty string if none of the files exist.
     """
     root = _resolve_project_root(project_root)
     seen: set[str] = set()
     parts: list[str] = []
     total = 0
 
-    for label, path in _instruction_sources(root, working_dir):
+    shared = Path(pc_chats_root) if pc_chats_root is not None else None
+    for label, path in _instruction_sources(root, working_dir, pc_chats_root=shared):
         content = _read_capped(path)
         if not content:
             continue
