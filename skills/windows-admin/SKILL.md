@@ -5,6 +5,10 @@ metadata:
   title: Windows и PowerShell
 ---
 
+## Когда применять
+Windows на этом ПК и удалённо: службы, журнал событий, задания планировщика, процессы, ACL и права, диски, резервные копии. Не для принтеров (printer) и не для «ПК тормозит» (pc-slow-check); на ПК клиента из чата Helpnet — вместе с helpnet-support.
+
+## Порядок
 1. Начни с заданного компьютера и симптома. Для службы прочитай service.md и
    выполни один inspect_service.ps1: service/process/events, время, команды,
    elevated_admin_token, integrity_sid/level. После ok=true переходи к заключению
@@ -57,3 +61,15 @@ metadata:
 - `"$var:"` в строке — обращение к диску, писать `"${var}:"`. Функциям не давать имён встроенных псевдонимов (`h`, `r`, `gc`): псевдоним главнее функции.
 - Результат изменения сверять повторным чтением состояния (имя, значение, коды символов), а не по тексту команды.
 <!-- /shared:windows-ps-any-language -->
+
+## Запуск
+`inspect_service.ps1` — один сборщик по службе (п. 1): `powershell -NoProfile -ExecutionPolicy Bypass -File "<папка навыка>/inspect_service.ps1" -ServiceName <служба> [-Minutes 15] [-OutputPath <файл.json>]`. Читает службу, процесс, события и права токена, ничего не меняет. Ветки задания, ACL и диска — scenarios.md, служба — service.md.
+
+## Проверка
+```
+powershell -NoProfile -Command "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('<папка навыка>\inspect_service.ps1', [ref]$null, [ref]$e); if ($e) { $e; exit 1 }"
+```
+Проверяет, что сборщик разбирается PowerShell. Работу сборщика проверяет его запуск по службе: `ok=true` в ответе.
+
+## Уроки
+- 16.11.2026 (Claude) — факты серверов перенесены в заметки объектов (карта сети `network-dns-tls/home-network.md`, hyperv-vm-lifecycle, jellyfin-windows), правило BOM приведено к действующему, правила PowerShell — общим блоком `windows-ps-any-language`; добавлены разделы проверки навыка.
