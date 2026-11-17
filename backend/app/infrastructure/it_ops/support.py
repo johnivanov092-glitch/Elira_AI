@@ -81,6 +81,18 @@ CREATE TABLE IF NOT EXISTS service_plans (
 """
 
 _SCHEMA_VERSION = 4
+# Runs that an operator-side script starts in a PC chat (tools/pc_run.py, pc_ask.py) stay visible to the
+# operator but never become the model's history. Measured 17-18.11.2026: a window full of such commands
+# made the model copy them instead of opening the skill for a complaint in words. Additive tables, created by
+# the first such run; reads check that they exist, user_version stays (a previous build keeps working).
+_SERVICE_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS service_runs (run_id TEXT PRIMARY KEY)",
+    "CREATE TABLE IF NOT EXISTS service_run_events (event_id INTEGER PRIMARY KEY, run_id TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS service_run_events_by_run ON service_run_events(run_id)",
+)
+# The operator's clean slate in a PC chat: the model sees nothing above the last such mark.
+HISTORY_RESET = "history_reset"
+HISTORY_RESET_TEXT = "С этого места Элира начинает разговор заново: сообщения выше она не видит."
 _MAX_FOLDER_DEPTH = 8
 _MAX_FOLDERS = 2000
 _UNSET = object()
@@ -810,14 +822,36 @@ def _cached(conn, device, request_id, question):
     return saved["answer"] if saved else None
 
 
+def _has_table(conn, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def _is_service_run(conn, run_id: str) -> bool:
+    return _has_table(conn, "service_runs") and conn.execute(
+        "SELECT 1 FROM service_runs WHERE run_id=?", (run_id,)).fetchone() is not None
+
+
+def _last_reset(conn, device: str):
+    """The PC chat's last clean-slate mark (id, created), or None."""
+    row = conn.execute("SELECT id,created FROM events WHERE device=? AND kind=? ORDER BY id DESC LIMIT 1",
+                       (device, HISTORY_RESET)).fetchone()
+    return (row["id"], row["created"]) if row else None
+
+
 def prepare_reply(device: str, request_id: str, question: str, *, include_observations: bool = True):
     with _connection() as conn:
         row = _device(conn, device, active=True)
         if row["registered"] is None:
             raise Rejected(409, "ПК ещё не зарегистрировался.")
-        kinds = "" if include_observations else " AND kind IN ('user','assistant')"
-        rows = conn.execute("SELECT id,kind,body FROM events WHERE device=?" + kinds + " ORDER BY id DESC LIMIT 24",
-                            (device,)).fetchall()
+        query, args = "SELECT id,kind,body FROM events WHERE device=?", [device]
+        if not include_observations:
+            # The model's window: chat turns after the last clean-slate mark, without operator-script runs.
+            reset = _last_reset(conn, device)
+            query += " AND kind IN ('user','assistant') AND id>?"
+            args.append(reset[0] if reset else 0)
+            if _has_table(conn, "service_run_events"):
+                query += " AND NOT EXISTS (SELECT 1 FROM service_run_events s WHERE s.event_id=events.id)"
+        rows = conn.execute(query + " ORDER BY id DESC LIMIT 24", args).fetchall()
         history_rows = []
         remaining = 20000
         for item in rows:
@@ -832,9 +866,10 @@ def context_observations(device: str) -> dict:
     """Bounded real support observations; native model receipts belong to journals."""
     with _connection() as conn:
         _device(conn, device, active=True)
-        rows = conn.execute("SELECT id,kind,body,created FROM events WHERE device=? "
+        reset = _last_reset(conn, device)
+        rows = conn.execute("SELECT id,kind,body,created FROM events WHERE device=? AND id>? "
                             "AND kind NOT IN ('user','assistant') ORDER BY id DESC LIMIT 256",
-                            (device,)).fetchall()
+                            (device, reset[0] if reset else 0)).fetchall()
     selected = []
     remaining = 20000
     partial = len(rows) == 256
@@ -856,7 +891,7 @@ def context_observations(device: str) -> dict:
     return {"events": selected[::-1], "partial": partial}
 
 
-def bind_agent_run(run_id: str, device: str, question: str):
+def bind_agent_run(run_id: str, device: str, question: str, *, service: bool = False):
     with _connection(write=True) as conn:
         _device(conn, device, active=True)
         if conn.execute("SELECT 1 FROM agent_runs WHERE run_id=? UNION ALL "
@@ -868,6 +903,12 @@ def bind_agent_run(run_id: str, device: str, question: str):
         conn.execute("INSERT INTO agent_runs VALUES (?,?,?,?,NULL,NULL)", (run_id, device, question, time.time()))
         event = conn.execute("INSERT INTO events(device,kind,body,created) VALUES (?,?,?,?)",
                              (device, "user", question, time.time()))
+        if service:
+            # One statement per execute: executescript would commit and end this BEGIN IMMEDIATE.
+            for statement in _SERVICE_SCHEMA:
+                conn.execute(statement)
+            conn.execute("INSERT INTO service_runs VALUES (?)", (run_id,))
+            conn.execute("INSERT INTO service_run_events VALUES (?,?)", (event.lastrowid, run_id))
         return event.lastrowid
 
 
@@ -917,10 +958,20 @@ def bind_child_agent_run(run_id: str, parent_run_id: str):
         conn.execute("INSERT INTO child_agent_runs VALUES (?,?,?,?)", (run_id, parent["run_id"], parent_run_id, time.time()))
 
 
-def latest_agent_run(device: str):
+def latest_agent_run(device: str, *, chat_only: bool = False):
+    """The PC's newest run; `chat_only` is the model's history anchor: no operator-script run, none before
+    the last clean-slate mark (no run can be active when a mark is written)."""
     with _connection() as conn:
         _device(conn, device)
-        row = conn.execute("SELECT * FROM agent_runs WHERE device=? ORDER BY started DESC,rowid DESC LIMIT 1", (device,)).fetchone()
+        query, args = "SELECT * FROM agent_runs WHERE device=?", [device]
+        if chat_only:
+            reset = _last_reset(conn, device)
+            if reset:
+                query += " AND started>?"
+                args.append(reset[1])
+            if _has_table(conn, "service_runs"):
+                query += " AND NOT EXISTS (SELECT 1 FROM service_runs s WHERE s.run_id=agent_runs.run_id)"
+        row = conn.execute(query + " ORDER BY started DESC,rowid DESC LIMIT 1", args).fetchone()
         return dict(row) if row else None
 
 
@@ -964,8 +1015,30 @@ def agent_event(run_id: str, device: str, kind: str, body: str):
             raise Rejected(403, "Прогон не принадлежит выбранному ПК.")
         event = conn.execute("INSERT INTO events(device,kind,body,created) VALUES (?,?,?,?)",
                              (device, kind, body[:50000], time.time()))
+        if _is_service_run(conn, run_id):
+            conn.execute("INSERT INTO service_run_events VALUES (?,?)", (event.lastrowid, run_id))
         if kind == "assistant":
             conn.execute("UPDATE agent_runs SET answer=? WHERE run_id=?", (body[:50000], run_id))
+        return event.lastrowid
+
+
+def fresh_start(device: str) -> int:
+    """Operator's clean slate: the model's window, observations and history anchor start after this mark.
+
+    The operator still sees the whole chat. Refused while a run of this PC is active or queued, so every
+    earlier run started before the mark. A repeated press returns the mark already at the end of the chat.
+    """
+    with _connection(write=True) as conn:
+        row = _device(conn, device, active=True)
+        if row["registered"] is None:
+            raise Rejected(409, "ПК ещё не зарегистрировался.")
+        if conn.execute("SELECT 1 FROM agent_runs WHERE device=? AND finished IS NULL", (device,)).fetchone():
+            raise Rejected(409, "На этом ПК выполняется прогон. Дождитесь его окончания или остановите его.")
+        last = conn.execute("SELECT id,kind FROM events WHERE device=? ORDER BY id DESC LIMIT 1", (device,)).fetchone()
+        if last and last["kind"] == HISTORY_RESET:
+            return last["id"]
+        event = conn.execute("INSERT INTO events(device,kind,body,created) VALUES (?,?,?,?)",
+                             (device, HISTORY_RESET, HISTORY_RESET_TEXT, time.time()))
         return event.lastrowid
 
 

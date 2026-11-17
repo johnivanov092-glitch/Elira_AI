@@ -315,3 +315,9 @@ def watch_stop(device: DeviceId):
     checked(support.stop_watch, device)
     helpnet_diagnostics.cancel(device)
     return {"ok": True}
+
+
+@router.post("/devices/{device}/fresh")
+def fresh_start(device: DeviceId):
+    """Clean slate: Elira does not see the chat above this mark; the operator still does."""
+    return {"ok": True, "event_id": checked(support.fresh_start, device)}

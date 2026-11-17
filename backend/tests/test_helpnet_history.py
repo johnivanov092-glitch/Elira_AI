@@ -133,3 +133,119 @@ def test_bound_next_turn_reuses_real_paired_journal_tools(history_scope):
     second_events = list(helpnet_agent.track_stream(second_stream, SECOND, DEVICE))
     assert second_events[-1]["ok"] is True
     assert any(row.get("role") == "tool" and "GENUINE-TOOL-RESULT" in str(row.get("content")) for row in model_history)
+
+
+THIRD = "3" * 32
+FOURTH = "4" * 32
+SERVICE_COMMAND = "'run=0123456789ab'; hostname"
+
+
+def _answered(run_id, question, answer, *, service=False):
+    prepared = helpnet_agent.prepare(run_id, DEVICE, question, service=service)
+    support.agent_event(run_id, DEVICE, "assistant", answer)
+    support.finish_agent_run(run_id, DEVICE, ok=True)
+    return prepared
+
+
+def test_service_runs_stay_out_of_the_model_window(history_scope):
+    # Measured 17-18.11.2026: a PC chat full of operator-script commands taught the model to copy them.
+    _answered(FIRST, "Owner complaint", "Owner answer")
+    service = _answered(SECOND, SERVICE_COMMAND, "выполнено", service=True)
+    assert service["conversation_history"] == [] and service["history_run_id"] is None
+    # A resumed service run stays hidden: its new rows are marked too.
+    support.resume_agent_run(SECOND, DEVICE)
+    support.agent_event(SECOND, DEVICE, "evidence", json.dumps({"tool": "ssh_run_ps", "arguments": {},
+                                                                "ok": True, "result": "HN-W11-LAB"}))
+    support.agent_event(SECOND, DEVICE, "assistant", "снова выполнено")
+    support.finish_agent_run(SECOND, DEVICE, ok=True)
+    assert support.latest_agent_run(DEVICE)["run_id"] == SECOND
+    third = helpnet_agent.prepare(THIRD, DEVICE, "Next owner question")
+    assert third["conversation_history"] == [
+        {"role": "user", "content": "Owner complaint"},
+        {"role": "assistant", "content": "Owner answer"},
+    ]
+    assert third["history_run_id"] == FIRST
+    # The operator still sees every row of the chat.
+    shown = [row["body"] for row in support.history(DEVICE)]
+    assert {SERVICE_COMMAND, "выполнено", "снова выполнено"} <= set(shown)
+
+
+def test_ordinary_runs_leave_the_database_as_a_previous_build_knows_it(history_scope):
+    _answered(FIRST, "Owner complaint", "Owner answer")
+    _answered(SECOND, "Second complaint", "Second answer")
+    with support._connection() as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert not tables & {"service_runs", "service_run_events"}
+    third = helpnet_agent.prepare(THIRD, DEVICE, "Third complaint")
+    assert [row["content"] for row in third["conversation_history"]] == [
+        "Owner complaint", "Owner answer", "Second complaint", "Second answer"]
+    assert third["history_run_id"] == SECOND
+    support.finish_agent_run(THIRD, DEVICE)
+    # The first operator-script run adds the tables and leaves the schema version alone.
+    _answered(FOURTH, SERVICE_COMMAND, "выполнено", service=True)
+    with support._connection() as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert {"service_runs", "service_run_events"} <= tables
+
+
+def test_clean_slate_hides_earlier_turns_and_observations(history_scope):
+    _answered(FIRST, "Old task", "Old answer")
+    support.observation(DEVICE, '{"fixed_observation":"OLD-SNAPSHOT"}')
+    helpnet_agent.prepare(SECOND, DEVICE, "Still running")
+    with pytest.raises(support.Rejected) as raised:
+        support.fresh_start(DEVICE)
+    assert raised.value.status == 409
+    support.finish_agent_run(SECOND, DEVICE)
+    mark = support.fresh_start(DEVICE)
+    assert support.fresh_start(DEVICE) == mark
+    support.observation(DEVICE, '{"fixed_observation":"NEW-SNAPSHOT"}')
+    third = helpnet_agent.prepare(THIRD, DEVICE, "New task")
+    assert third["conversation_history"] == [] and third["history_run_id"] is None
+    observations = (Path(third["project_root"]) / helpnet_agent.OBSERVATIONS_PATH).read_text(encoding="utf-8")
+    assert "NEW-SNAPSHOT" in observations and "OLD-SNAPSHOT" not in observations
+    support.agent_event(THIRD, DEVICE, "assistant", "New answer")
+    support.finish_agent_run(THIRD, DEVICE, ok=True)
+    fourth = helpnet_agent.prepare(FOURTH, DEVICE, "Follow-up")
+    assert fourth["conversation_history"] == [
+        {"role": "user", "content": "New task"},
+        {"role": "assistant", "content": "New answer"},
+    ]
+    assert fourth["history_run_id"] == THIRD
+    rows = support.history(DEVICE)
+    assert [row["kind"] for row in rows].count(support.HISTORY_RESET) == 1
+    assert {"Old task", "Old answer", support.HISTORY_RESET_TEXT} <= {row["body"] for row in rows}
+
+
+def test_service_run_between_turns_keeps_the_real_tool_history(history_scope):
+    from app.application.code_agent import agent_loop
+    from app.application.code_agent.run_journal import RunJournal
+
+    first = helpnet_agent.prepare(FIRST, DEVICE, "Read the state file")
+    root = Path(first["project_root"])
+    (root / "state.txt").write_text("GENUINE-TOOL-RESULT", encoding="utf-8")
+    calls = []
+    def first_chat(**kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            return {"message": {"content": "", "tool_calls": [{"id": "real-read", "function": {
+                "name": "read_file", "arguments": {"path": "state.txt"}}}]}}
+        return {"message": {"content": "Actual read completed", "tool_calls": []}}
+    stream = agent_loop.stream_code_agent(
+        user_message="Read the state file", project_root=root, session_id=first["session_id"],
+        conversation_history=first["conversation_history"], run_id=FIRST, chat_fn=first_chat,
+        base_tools=["read_file"], auto_remember=False, permission_mode="bypass",
+    )
+    assert list(helpnet_agent.track_stream(stream, FIRST, DEVICE))[-1]["ok"] is True
+    for run_id in (SECOND, THIRD):
+        _answered(run_id, SERVICE_COMMAND, "выполнено", service=True)
+    fourth = helpnet_agent.prepare(FOURTH, DEVICE, "What did that file contain?")
+    assert fourth["history_run_id"] == FIRST
+    restored = RunJournal.history_for_next_message(
+        fourth["history_run_id"], session_id=fourth["session_id"], project_root=root,
+        conversation_history=fourth["conversation_history"], windowed=True,
+    )
+    assert restored is not None
+    assert any(row.get("role") == "tool" and "GENUINE-TOOL-RESULT" in str(row.get("content")) for row in restored)
+    assert SERVICE_COMMAND not in json.dumps(restored, ensure_ascii=False)

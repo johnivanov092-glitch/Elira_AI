@@ -337,6 +337,12 @@ class CodeAgentRequest(BaseModel):
 
 class CodeAgentStreamRequest(CodeAgentRequest):
     helpnet_device: str | None = Field(default=None, pattern=r"^client-[a-f0-9]{24}$")
+    helpnet_service: bool = Field(
+        default=False,
+        description="Helpnet only: a run started by an operator-side script. It sees no PC chat history and "
+        "never becomes the model's history of that chat; the operator still sees it. Confirmed by the "
+        "X-Helpnet-Service response header (an older server silently drops this field).",
+    )
     run_id: Optional[str] = Field(default=None, description="Client-provided ID; needed if you want to /cancel later")
     permission_mode: Literal["ask", "accept_edits", "bypass"] = Field(
         default="ask",
@@ -607,10 +613,13 @@ def stream(payload: CodeAgentStreamRequest) -> StreamingResponse:
     if device:
         # Browser history, project paths and resource IDs cannot change the
         # server's device context. Normal agent permissions remain unchanged.
-        bound = _helpnet_checked(helpnet_agent.prepare, run_id, device, payload.message)
+        bound = _helpnet_checked(helpnet_agent.prepare, run_id, device, payload.message,
+                                 service=payload.helpnet_service)
         bound["conversation_history"] = [ConversationMessage.model_validate(row) for row in bound["conversation_history"]]
         payload = payload.model_copy(update=bound)
     else:
+        if payload.helpnet_service:
+            raise HTTPException(422, "Служебный запуск относится только к чату ПК.")
         _helpnet_checked(helpnet_agent.require_device, run_id, None)
         if helpnet_agent.device_for_root(payload.project_root or "."):
             raise HTTPException(403, "Для контекста поддержки требуется серверная привязка ПК.")
@@ -710,6 +719,7 @@ def stream(payload: CodeAgentStreamRequest) -> StreamingResponse:
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
             "X-Run-Id": run_id,
+            **({"X-Helpnet-Service": "1"} if device and payload.helpnet_service else {}),
         },
     )
 

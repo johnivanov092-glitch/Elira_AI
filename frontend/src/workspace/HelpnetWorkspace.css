@@ -139,6 +139,13 @@
 .helpnet-watch-status p { margin:0; }
 .helpnet-composer { flex-shrink:0; }
 .helpnet-resume { display:block; margin:0 auto 12px; padding:5px 9px; border:1px solid var(--color-line); border-radius:7px; color:var(--color-ac); font-size:12px; }
+.helpnet-fresh { display:flex; align-items:center; gap:5px; margin:0 auto 10px; padding:3px 8px; border-radius:6px; color:var(--color-mut); font-size:11.5px; }
+.helpnet-fresh:hover:not(:disabled) { color:var(--color-tx); }
+.helpnet-fresh:disabled { opacity:.5; }
+.helpnet-fresh-confirm { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px 12px; margin:0 16px 10px; font-size:12px; }
+.helpnet-fresh-confirm p { margin:0; color:var(--color-mut); }
+.helpnet-fresh-confirm button { padding:3px 9px; border:1px solid var(--color-line); border-radius:6px; }
+.helpnet-fresh-confirm button:first-of-type { color:var(--color-ac); }
 .helpnet-footer { display:flex; align-items:center; flex-wrap:wrap; gap:12px; padding:0 23px 12px; color:var(--color-mut); font-size:11.5px; }
 .helpnet-footer button:hover { color:var(--color-tx); }
 @media (max-width:850px) { .helpnet-workspace { grid-template-columns:220px minmax(0,1fr); } .helpnet-client-header { padding:13px 16px; } .helpnet-compose-area { padding:10px 14px 0; } }

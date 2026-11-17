@@ -409,3 +409,28 @@ it("opens only the requested PC from a card summary without toggling that or ano
   expect(cards.map(card => card.open)).toEqual([false, true, false]);
   expect(api.request.mock.calls).toHaveLength(requests); expect(writes()).toEqual([]);
 });
+
+it("starts the PC chat from a clean slate only after confirmation and never while Elira works", async () => {
+  const original = api.request.getMockImplementation()!;
+  api.request.mockImplementation(async (path, options) => path.endsWith("/fresh") && options?.method === "POST"
+    ? { ok: true, event_id: 2 } : original(path, options));
+  await act(async () => root.render(<HelpnetWorkspace/>));
+  const transcripts = () => api.request.mock.calls.filter(([path]) => path.endsWith("/transcript")).length;
+  const before = transcripts();
+  await click(button("С чистого листа"));
+  expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain("Элира перестанет видеть всё, что выше");
+  await click(button("Отмена"));
+  expect(writes()).toEqual([]);
+  await click(button("С чистого листа"));
+  await click(button("Начать заново"));
+  expect(writes().map(([path, options]) => [path, options.method])).toEqual([[`/api/helpnet/devices/${labId}/fresh`, "POST"]]);
+  expect(transcripts()).toBeGreaterThan(before);
+  expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+
+  api.request.mockImplementation(async (path, options) => path.endsWith("/agent")
+    ? { running: true, resumable: false, run_id: "f".repeat(32), workflow_root: null } : original(path, options));
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await act(async () => root.render(<HelpnetWorkspace/>));
+  expect(button("С чистого листа").disabled).toBe(true);
+});

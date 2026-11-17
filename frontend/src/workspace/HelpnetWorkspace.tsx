@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ArrowLeft, Archive, ChevronRight, Folder, FolderPlus, Loader2, Monitor, PanelLeft, PanelRight, Pencil, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, Archive, ChevronRight, Eraser, Folder, FolderPlus, Loader2, Monitor, PanelLeft, PanelRight, Pencil, Search, Trash2 } from "lucide-react";
 import { HELPNET_TRANSPORT, fetchHelpnetHistory, helpnetRequest as request, type HelpnetHistoryProjection } from "../api/helpnet";
 import type { CodeAgentMode, PermissionMode, ReasoningEffort } from "../api/codeAgent";
 import type { ResourceAttachment } from "../api/resources";
@@ -394,6 +394,7 @@ function HelpnetChat({ device, refreshList, previewOpen, previewWidth, onPreview
   const [service, setService] = useState("");
   const [repair, setRepair] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [freshAsk, setFreshAsk] = useState(false);
   const [agent, setAgent] = useState<AgentState>({ run_id: null, running: false, resumable: false, workflow_root: null });
   const [loading, setLoading] = useState(true);
   const history = useRef<HTMLDivElement>(null);
@@ -502,6 +503,12 @@ function HelpnetChat({ device, refreshList, previewOpen, previewWidth, onPreview
         onStop={() => void stopAgent()} contextUsage={run.contextUsage}/>
       {!busy && agent.resumable && agent.run_id && !run.turns.some(turn => turn.kind === "agent" && turn.runId === agent.run_id && turn.resumable)
         && <button type="button" className="helpnet-resume" onClick={() => resumeAgent("", agent.run_id!)}>Продолжить</button>}
+      {freshAsk ? <div role="alertdialog" aria-label="Подтверждение начала с чистого листа" className="helpnet-fresh-confirm">
+        <p>Элира перестанет видеть всё, что выше в этом чате. Вы по-прежнему видите всю историю.</p>
+        <button type="button" disabled={busy || checking} onClick={() => { setFreshAsk(false); void action("/fresh", "POST"); }}>Начать заново</button>
+        <button type="button" onClick={() => setFreshAsk(false)}>Отмена</button>
+      </div> : <button type="button" className="helpnet-fresh" disabled={busy || checking} onClick={() => setFreshAsk(true)}
+        title="Элира не будет видеть сообщения выше; вы видите всю историю"><Eraser size={13}/> С чистого листа</button>}
     </div>}
     {device.vpn_removal === "unconfirmed" && <p role="status" className="p-3 text-sm">Регистрация закрыта. Отзыв VPN ещё не подтверждён.</p>}
 

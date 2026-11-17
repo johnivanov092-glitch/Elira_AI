@@ -48,7 +48,9 @@ def device_for_root(root: Path | str) -> str | None:
     return relative.name
 
 
-def prepare(run_id: str, device: str, question: str) -> dict:
+def prepare(run_id: str, device: str, question: str, *, service: bool = False) -> dict:
+    """`service` — a run started by an operator-side script: it sees no chat history and never becomes
+    the model's history of this chat; the operator still sees it in the PC chat."""
     if not re.fullmatch(r"[a-f0-9]{32}", run_id) or not question.strip() or len(question) > 8000:
         raise support.Rejected(422, "Некорректный запрос агента Helpnet.")
     support.target(device)
@@ -60,8 +62,10 @@ def prepare(run_id: str, device: str, question: str) -> dict:
     else:
         raise support.Rejected(409, "Идентификатор прогона уже использован.")
     previous, _ = support.prepare_reply(device, run_id, question, include_observations=False)
-    previous_run = support.latest_agent_run(device)
-    question_event = support.bind_agent_run(run_id, device, question)
+    previous_run = None if service else support.latest_agent_run(device, chat_only=True)
+    if service:
+        previous = []
+    question_event = support.bind_agent_run(run_id, device, question, service=service)
     root = data_subdir("helpnet_workspace") / device
     try:
         _history_link(run_id, question_event, "user")

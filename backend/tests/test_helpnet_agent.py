@@ -285,3 +285,38 @@ def test_disconnect_and_restart_release_execution_claim(devices):
     helpnet_agent.prepare("8" * 32, DEVICE, "retry")
     support.recover_agent_runs()
     assert support.latest_agent_run(DEVICE)["finished"] is not None
+
+
+def test_operator_script_run_is_confirmed_and_kept_out_of_the_chat_history(devices, monkeypatch):
+    calls = []
+    def agent(**kwargs):
+        calls.append(kwargs)
+        yield {"type": "final_response", "text": "answer: " + kwargs["memory_query"]}
+        yield {"type": "done", "ok": True, "steps": 1, "stop_reason": "answer"}
+    monkeypatch.setattr(routes, "stream_delivery_session", agent)
+    def send(message, run_id, **extra):
+        return call(devices, "POST", "/api/code-agent/stream", json={
+            "message": message, "run_id": run_id, "helpnet_device": DEVICE, "project_root": "", **extra})
+    ordinary = send("Owner question", RUN)
+    assert ordinary.status_code == 200 and "x-helpnet-service" not in ordinary.headers
+    service = send("'run=0123456789ab'; hostname", "8" * 32, helpnet_service=True)
+    assert service.status_code == 200, service.text
+    assert service.headers["x-helpnet-service"] == "1"
+    assert calls[1]["conversation_history"] == [] and calls[1]["history_run_id"] is None
+    assert send("Next owner question", "9" * 32).status_code == 200
+    assert [row["content"] for row in calls[2]["conversation_history"]] == ["Owner question", "answer: Owner question"]
+    assert calls[2]["history_run_id"] == RUN
+    # Outside a PC chat the flag means nothing and is refused; the ordinary chat never sends it.
+    assert call(devices, "POST", "/api/code-agent/stream", json={
+        "message": "Check", "project_root": "C:/project", "helpnet_service": True}).status_code == 422
+
+
+def test_clean_slate_route_marks_the_chat_and_waits_for_the_run(devices):
+    first = call(devices, "POST", f"/api/helpnet/devices/{DEVICE}/fresh")
+    assert first.status_code == 200 and first.json()["ok"] is True
+    assert call(devices, "POST", f"/api/helpnet/devices/{DEVICE}/fresh").json()["event_id"] == first.json()["event_id"]
+    assert support.history(DEVICE)[-1]["kind"] == support.HISTORY_RESET
+    helpnet_agent.prepare(RUN, DEVICE, "Running")
+    assert call(devices, "POST", f"/api/helpnet/devices/{DEVICE}/fresh").status_code == 409
+    support.finish_agent_run(RUN, DEVICE)
+    assert call(devices, "POST", f"/api/helpnet/devices/{OTHER}/fresh").json()["event_id"] != first.json()["event_id"]
