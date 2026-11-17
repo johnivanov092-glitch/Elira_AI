@@ -1,17 +1,13 @@
 """Impact classification for the single Workflow permission selector.
 
-This module never blocks execution. It only decides whether a call needs a
-Workflow UI request; ``bypass`` returns ``auto`` for everything except deletion,
-which asks in every mode (John 2026-11-16).
+This module never blocks execution. It only decides whether ``accept_edits``
+requires a Workflow UI request; ``bypass`` always returns ``auto``.
 """
 from __future__ import annotations
 
-import base64
-import binascii
 import json
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -34,8 +30,6 @@ class SafetyEvidence:
     backup_verified: bool = False
     restore_verified: bool = False
     rollback_verified: bool = False
-    # What the call deletes, as the command fragments that say so (empty: nothing).
-    deletion: tuple[str, ...] = ()
 
     @classmethod
     def low_risk_reversible(cls) -> "SafetyEvidence":
@@ -62,10 +56,6 @@ def decide_approval(
         return ASK
     if not is_change:
         return AUTO
-    if evidence.deletion:
-        # John 2026-11-16: «даже в Bypass удаления это самый критичный и очень опасное
-        # действие. спрашивать». The one exception to "bypass authorizes everything".
-        return ASK
     if mode == "bypass":
         return AUTO
     if source == "remote":
@@ -146,146 +136,6 @@ def shell_command_is_high_impact(command: str) -> bool:
         if any(normalized.startswith(prefix) for prefix in _HIGH_IMPACT_PREFIXES):
             return True
     return False
-
-
-# Deletion: the list John approved on 2026-11-16 (the plan's list plus the additions).
-# The sign is searched in the WHOLE command text, not at segment starts:
-# `if (Test-Path x) { rm x }` and `find . -exec rm {} ;` must be seen. A word in
-# quotes (`echo "rm"`) also asks: a false question is cheaper than a lost file.
-# Not deletion: moving into a backup folder, overwriting a file with write_file.
-_GIT_OPTIONS = r"""(?:\s+(?:-C\s+(?:"[^"]*"|'[^']*'|\S+)|-c\s+\S+|--[\w-]+(?:=\S+)?))*"""
-_SEGMENT_END = r"[^\n;&|]*?"
-# The SQL part of the list is also searched in the string arguments of MCP calls
-# (a database server's execute_sql): the rest of the words would make a document or a
-# task text that mentions `rm` ask.
-_SQL_DELETION_SOURCES = (
-    r"\bdrop\s+(?:table|database)\b",
-    r"\btruncate\s+table\b",
-    r"\bdelete\s+from\b",
-)
-_SQL_DELETION_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in _SQL_DELETION_SOURCES)
-_DELETION_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
-    # Commands and PowerShell aliases of Remove-Item (ri, rm, rmdir, del, erase, rd);
-    # `--rm`, `$rm`, `x.rm` and `rm-cache` are not commands.
-    r"(?<![\w$.\-])(?:rm|rmdir|rd|ri|del|erase|unlink|shred|mkfs|wipefs)(?![\w\-])",
-    r"(?<![\w$.\-])(?:remove-item|remove-itemproperty|clear-recyclebin|clear-content|"
-    r"format-volume|remove-partition|clear-disk)(?![\w\-])",
-    r"\[(?:system\.)?io\.(?:file|directory|fileinfo|directoryinfo)\]::delete",
-    r"\.delete\(\s*(?:\$?true|\$?false)?\s*\)",               # (Get-Item x).Delete()
-    r"\b(?:os\.(?:remove|unlink|rmdir|removedirs)|shutil\.rmtree)\b",
-    r"\.(?:unlink|rmdir)\(",
-    r"\bgit" + _GIT_OPTIONS + r"\s+(?:clean|stash\s+(?:drop|clear))\b",
-    r"\bgit" + _GIT_OPTIONS + r"\s+reset\b" + _SEGMENT_END + r"--hard\b",
-    r"\breg(?:\.exe)?\s+delete\b",
-    *_SQL_DELETION_SOURCES,
-    r"\bdocker\s+system\s+prune\b",
-    r"\bvssadmin(?:\.exe)?\s+delete\s+shadows\b",
-    r"\bwevtutil(?:\.exe)?\s+(?:cl|clear-log)\b",
-    r"\bfind\b" + _SEGMENT_END + r"\s-delete\b",
-    r"\brobocopy(?:\.exe)?\b" + _SEGMENT_END + r"\s/(?:mir|purge)\b",
-    r"\brsync\b" + _SEGMENT_END + r"\s--delete(?:-\w+)?\b",
-    r"(?<![\w.$\-])format(?:\.com)?\s+[a-z]:",
-    # John 2026-11-16: a DELETE request to a web service is deletion too. The command
-    # forms are Claude's reading (marked so in Atlas); `web.py http` is the web-research
-    # skill's own HTTP command, the way Elira sends a request today.
-    # `&` belongs to an address with parameters (`curl "http://x/?a=1&b=2" -X DELETE`).
-    r"\bcurl(?:\.exe)?\b[^\n;|]*?(?:-X\s*|--request(?:\s+|=))['\"]?delete\b",
-    r"\b(?:invoke-restmethod|invoke-webrequest|irm|iwr)\b[^\n;|]*?-method\s*:?\s*['\"]?delete\b",
-    r"\b(?:http|wget)\b[^\n;|]*?--method(?:\s+|=)['\"]?delete\b",
-    # The method as a parameter, in quotes only (prose is not a request): a PowerShell
-    # splat `Method = 'Delete'`, requests.request(method='DELETE'), fetch(url, {method: "DELETE"}).
-    # A quote may come escaped inside a shell argument: node -e "fetch(u, {method: \"DELETE\"})".
-    r"\bmethod\\?['\"]?\s*[:=]\s*\\?['\"]delete\\?['\"]",
-    # A DELETE call whose first argument is a web address: requests/httpx .delete('http…'),
-    # HttpClient.DeleteAsync('http…'); map.delete(key) and session.delete(obj) are not requests.
-    r"\.(?:delete|deleteasync)\(\s*[rbfu]?\\?['\"]https?://",
-))
-# `diskpart` reads its `clean` from a script or stdin: both words in one text.
-_DISKPART = re.compile(r"\bdiskpart\b", re.IGNORECASE)
-_DISKPART_CLEAN = re.compile(r"(?<![\w\-])clean(?:\s+all)?(?![\w\-])", re.IGNORECASE)
-# powershell -EncodedCommand <base64 UTF-16LE> hides the text from a plain search.
-_ENCODED_COMMAND = re.compile(r"(?<![\w-])-(?:e|ec|en|enc|enco|encodedcommand)\s+([A-Za-z0-9+/=]{8,})",
-                              re.IGNORECASE)
-_FRAGMENT_STOP = re.compile(r"[\n;|]|&&|(?<=\s)\}")   # `{ rm x }` ends at its brace, `rm {} \;` does not
-_MAX_FRAGMENTS = 5
-_MAX_FRAGMENT_CHARS = 160
-
-
-def _fragment(text: str, start: int) -> str:
-    """The deleting command from its sign to the end of its segment, for the card."""
-    stop = _FRAGMENT_STOP.search(text, start)
-    piece = " ".join(text[start:stop.start() if stop else len(text)].split())
-    return piece[:_MAX_FRAGMENT_CHARS] + ("…" if len(piece) > _MAX_FRAGMENT_CHARS else "")
-
-
-def _decoded_commands(text: str) -> list[str]:
-    decoded = []
-    for match in _ENCODED_COMMAND.finditer(text):
-        try:
-            decoded.append(base64.b64decode(match.group(1), validate=True).decode("utf-16-le"))
-        except (binascii.Error, ValueError):
-            continue
-    return decoded
-
-
-def deletion_fragments(command: str) -> tuple[str, ...]:
-    """What a command or script deletes, as its own fragments; empty when it deletes nothing.
-
-    John 2026-11-16: deletion asks the operator in every mode, bypass included.
-    """
-    text = str(command or "")
-    if not text.strip():
-        return ()
-    found: list[str] = []
-    for source, label in ((text, ""), *((item, "-EncodedCommand: ") for item in _decoded_commands(text))):
-        starts = sorted({match.start() for pattern in _DELETION_PATTERNS for match in pattern.finditer(source)})
-        if _DISKPART.search(source) and (clean := _DISKPART_CLEAN.search(source)):
-            starts = sorted({*starts, clean.start()})
-        for start in starts:
-            fragment = label + _fragment(source, start)
-            if fragment not in found:
-                found.append(fragment)
-    return tuple(found[:_MAX_FRAGMENTS])
-
-
-def sql_deletion_fragments(text: str) -> tuple[str, ...]:
-    """Only the SQL signs of deletion (DROP TABLE/DATABASE, TRUNCATE TABLE, DELETE FROM)."""
-    source = str(text or "")
-    found: list[str] = []
-    for start in sorted({match.start() for pattern in _SQL_DELETION_PATTERNS for match in pattern.finditer(source)}):
-        fragment = _fragment(source, start)
-        if fragment not in found:
-            found.append(fragment)
-    return tuple(found[:_MAX_FRAGMENTS])
-
-
-def _string_values(value: Any) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        return [text for item in value.values() for text in _string_values(item)]
-    if isinstance(value, (list, tuple)):
-        return [text for item in value for text in _string_values(item)]
-    return []
-
-
-def written_script_deletions(command: str, written_scripts: Mapping[str, tuple[str, ...]] | None) -> tuple[str, ...]:
-    """A run of a script this run wrote with deletion in it asks like the deletion itself.
-
-    The file name is matched as a whole word (`npm run build` is not the script `run`,
-    `unclean.sh` is not `clean.sh`). A ready-made script written by someone else cannot
-    be read from the command line: that is the honest limit; the standing rules are the
-    second line.
-    """
-    if not written_scripts:
-        return ()
-    text = str(command or "")
-    return tuple(
-        f"скрипт {name}, записанный в этом прогоне: {fragments[0]}"
-        for name, fragments in written_scripts.items()
-        if name and fragments
-        and re.search(r"(?<![\w.\-])" + re.escape(name) + r"(?![\w.\-])", text, re.IGNORECASE)
-    )[:_MAX_FRAGMENTS]
 
 
 _LOW_RISK_REVERSIBLE_TOOLS = frozenset({
@@ -403,66 +253,12 @@ def tool_call_is_change(tool_name: str, args: dict[str, Any] | None) -> bool:
     return True
 
 
-_COMMAND_TOOLS = frozenset({"run_bash", "run_server", *_REMOTE_COMMAND_TOOLS})
-
-
-def command_text(tool_name: str, args: dict[str, Any] | None) -> str:
-    """The shell text a command tool runs on this PC, a server or a client PC ('' for other tools)."""
-    payload = args if isinstance(args, dict) else {}
-    name = str(tool_name or "").strip()
-    if name not in _COMMAND_TOOLS:
-        return ""
-    if name == "run_server" and str(payload.get("action") or "start").strip().lower() != "start":
-        return ""
-    return str(payload.get("command") or payload.get("script") or "")
-
-
-def deletion_for_tool_call(
-    tool_name: str,
-    args: dict[str, Any] | None,
-    written_scripts: Mapping[str, tuple[str, ...]] | None = None,
-) -> tuple[str, ...]:
-    """What this call deletes: the command's own fragments, then scripts this run wrote.
-
-    An MCP call (`<server>__<tool>` or the `mcp` tool) has no command line: its string
-    arguments are searched for the SQL signs only.
-    """
-    name = str(tool_name or "").strip()
-    payload = args if isinstance(args, dict) else {}
-    if name == "http_api":
-        # John 2026-11-16: «Да, спрашивать» — a DELETE request to a web service.
-        method = str(payload.get("method") or "GET").strip().upper()
-        url = str(payload.get("url") or payload.get("endpoint") or "").strip()
-        return (f"DELETE {url}".strip(),) if method == "DELETE" else ()
-    if name == "mcp" or "__" in name:
-        found: list[str] = []
-        for text in _string_values(args if isinstance(args, dict) else {}):
-            found.extend(fragment for fragment in sql_deletion_fragments(text) if fragment not in found)
-        return tuple(found[:_MAX_FRAGMENTS])
-    command = command_text(tool_name, args)
-    if not command.strip():
-        return ()
-    return (deletion_fragments(command) + written_script_deletions(command, written_scripts))[:_MAX_FRAGMENTS]
-
-
-def evidence_for_tool_call(
-    tool_name: str,
-    args: dict[str, Any] | None,
-    written_scripts: Mapping[str, tuple[str, ...]] | None = None,
-) -> SafetyEvidence:
+def evidence_for_tool_call(tool_name: str, args: dict[str, Any] | None) -> SafetyEvidence:
     """Classify one tool call from trusted tool identity and command text only.
 
     Keys such as ``backup_verified`` in model-supplied arguments are deliberately ignored.
     Proof that permits high-risk auto-execution must come from a typed runtime adapter.
     """
-    evidence = _impact_for_tool_call(tool_name, args)
-    deletion = deletion_for_tool_call(tool_name, args, written_scripts)
-    if not deletion:
-        return evidence
-    return replace(evidence, impact="high", deletion=deletion)
-
-
-def _impact_for_tool_call(tool_name: str, args: dict[str, Any] | None) -> SafetyEvidence:
     name = str(tool_name or "").strip()
     payload = args if isinstance(args, dict) else {}
     creative = _creative_mcp_parts(name)

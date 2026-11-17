@@ -168,16 +168,9 @@ The product selector is `ask`, `accept_edits` or `bypass`. The implementation is
 [impact_policy.py](../backend/app/application/agent_kernel/impact_policy.py) and
 [executor.py](../backend/app/application/agent_kernel/executor.py). Bypass does
 not change the process's Windows token or approve release installation.
-Deletion asks the operator in every mode, bypass included (John 2026-11-16): the
-sign is searched in the whole command text of `run_bash`, `run_server`, `ssh_run`
-and `ssh_run_ps` (also a script the same run wrote, matched by its whole name; a file
-without a suffix only with `#!`), its SQL signs (`DROP TABLE/DATABASE`, `TRUNCATE
-TABLE`, `DELETE FROM`) also in the string arguments of a changing MCP call; a DELETE
-request to a web service too (`http_api` with method DELETE, `curl -X/--request DELETE`,
-`Invoke-RestMethod`/`Invoke-WebRequest -Method Delete`, `web.py http --method DELETE`,
-`wget --method=DELETE`; John 2026-11-16, the command forms are Claude's reading), the card says what will be
-deleted, and «Нет» is an ordinary refusal the model receives. In Telegram the
-card comes to the owner's chat and his next text answers it.
+The three modes mean what the selector says and nothing is asked on top of them:
+`bypass` asks about no call, deletion included (John 2026-11-17 took back the
+16.11.2026 rule «deletion asks in every mode»; the owner chooses the mode himself).
 
 Standing behaviour rules live in `.elira/agent.md` (owner's global file, the
 project's files; for Helpnet PC chats the global file and

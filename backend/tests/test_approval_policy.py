@@ -34,9 +34,8 @@ def test_runtime_discovery_and_reads_do_not_pause(mode, tool, args):
 
 @pytest.mark.parametrize("mode,expected", [("ask", False), ("accept_edits", False), ("bypass", True)])
 def test_background_command_has_same_approval_as_foreground(mode, expected):
-    # A high-impact command that deletes nothing (deletion asks in every mode: test_deletion_approval).
     for name in ("run_bash", "run_server"):
-        request = _local_ask_request(name, {"action": "start", "kind": "job", "command": "git push --force"})
+        request = _local_ask_request(name, {"action": "start", "kind": "job", "command": "git reset --hard"})
         request.permission_mode = mode
         with patch("app.application.tool_registry.runtime.get_tool", return_value={"side_effect": True}):
             assert permission_mode_auto_approves(request) is expected
