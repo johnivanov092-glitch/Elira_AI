@@ -287,3 +287,33 @@ def test_a_queued_run_gives_up_after_the_limit(pc_chat, tmp_path, monkeypatch):
     assert "another write run is active" in str(events[-1].get("error"))
     # The chat stays readable after the refusal.
     assert helpnet_agent.transcript(DEVICE)["runs"][-1]["available"] is False
+
+
+def test_the_same_pc_command_with_only_its_clock_changed_is_turned_elsewhere(pc_chat, monkeypatch):
+    # Test stand 17.11.2026, run 7ce20c48 (bypass): one Defender query 18 times in a row until the run was cancelled;
+    # its output differed only in now=. Proposed 18.11: the sixth is not sent to the PC, the model gets the earlier
+    # output and a note to look elsewhere; ignored three times, the next turn has no tools and it answers.
+    clock = iter(range(60))
+    monkeypatch.setattr(helpnet_diagnostics, "invoke", lambda device, name, args: (
+        pc_chat.append((device, name, args))
+        or {"hostname": "PC-A", "exit_code": 0, "ps_errors": [],
+            "output": f"host=PC-A now=2026-11-17T23:{next(clock):02d}:00\r\n=== Defender 1116 last 30 days\r\n"}))
+    script = "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s'); '=== Defender 1116 last 30 days'"
+    tools_seen: list[bool] = []
+
+    def chat(**kwargs):
+        tools_seen.append(bool(kwargs.get("tools")))
+        if not kwargs.get("tools"):
+            return {"message": {"content": "Защитник за 30 дней угроз не находил; источник майнера пока не найден.",
+                                "tool_calls": []}}
+        return pc_tool_call(script)
+
+    _, events = ask(1, "ПК вчера лечили от майнера, после перезагрузки он опять появился. Найди, откуда.", chat)
+    receipts = [event for event in events if event["type"] == "tool_call" and event["tool"] == "ssh_run_ps"]
+    assert len(pc_chat) == 5                                                  # five reached the PC, no more
+    assert [event.get("dispatched") is not False for event in receipts] == [True] * 5 + [False] * 4
+    assert receipts[5]["error"] == "repeated_command_result" and "другую сторону" in receipts[5]["result"]
+    assert "Defender 1116" in receipts[5]["result"]                           # the earlier output comes with it
+    assert tools_seen[-1] is False and all(tools_seen[:-1])                   # one last turn without tools
+    assert final_text(events).startswith("Защитник за 30 дней") and "ВОССТАНОВЛЕНИЕ" not in final_text(events)
+    assert events[-1]["stop_reason"] == "answer"

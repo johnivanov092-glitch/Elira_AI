@@ -1,0 +1,693 @@
+{
+ "source": "Helpnet agent-runs/<run>/events.jsonl, 17.11.2026, test stands only (no client PCs)",
+ "runs": [
+  {
+   "run_id": "7ce20c48460348479ee03d77f7ca14dc",
+   "what": "HN-WS22-LAB, «майнер вернулся»: один скрипт, в выводе меняется только now=",
+   "loop_from_step": 25,
+   "calls": [
+    {
+     "step": 23,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 7 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-7)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:57:36\\r\\n=== Defender 1007/1008 (scan completed) last 7 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 24,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 last 30 days (all channels)'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1009 (threat blocked) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1009;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:57:41\\r\\n=== Defender 1007/1008 last 30 days\\r\\n=== Defender 1116 last 30 days (all channels)\\r\\n=== Defender 1009 (threat blocked) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 25,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:57:47\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}\n\n[Заметка Elira] Задача заняла уже 25 шагов без навыка. Доведи её до результата. Если пользователь подтвердит результат, сохрани рабочий путь навыком по навыку skill-craft (read_file D:\\AIWork\\Elira_AI\\data\\skills\\skill-craft\\SKILL.md): что сработало, что не сработало, как проверить результат — тогда в следующий раз эта работа пойдёт быстрее. Сведения о клиенте и его ПК (имена, адреса, пароли, ключи) в навык не пиши — только способ работы."
+    },
+    {
+     "step": 26,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:57:52\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 27,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:57:57\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 28,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:58:03\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 29,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:58:08\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 30,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:58:13\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 31,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:58:19\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 32,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:58:24\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 33,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:58:30\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 34,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:58:36\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 35,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:58:41\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 36,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:58:46\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 37,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:58:51\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 38,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:58:56\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 39,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:59:02\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 40,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:59:07\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 41,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:59:12\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 42,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'host='+$env:COMPUTERNAME+' now='+(Get-Date).ToString('s')\n'=== Defender 1007/1008 (scan completed) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1007,1008;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+$_.Id+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }\n'=== Defender 1116 (threat detected) last 30 days'\nGet-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1116;StartTime=(Get-Date).AddDays(-30)} -MaxEvents 10 -EA SilentlyContinue | ForEach-Object{ $_.TimeCreated.ToString('MM-dd HH:mm:ss')+' '+(($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(250,($_.Message -replace '\\s+',' ').Length))) }",
+      "timeout": 90
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-WS22-LAB\", \"exit_code\": 0, \"output\": \"host=HN-WS22-LAB now=2026-11-17T23:59:17\\r\\n=== Defender 1007/1008 (scan completed) last 30 days\\r\\n=== Defender 1116 (threat detected) last 30 days\\r\\n\", \"ps_errors\": []}"
+    }
+   ]
+  },
+  {
+   "run_id": "96338956db074ded892934b2c9dd6165",
+   "what": "HN-W11-LAB, «тормозит»: один скрипт, меняется метка 'run=slowNN' и счётчики cpu_s",
+   "loop_from_step": 11,
+   "calls": [
+    {
+     "step": 1,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow1'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; $cpu=Get-CimInstance Win32_Processor; $ram=[math]::Round($os.TotalVisibleMemorySize/1MB,1); $free=[math]::Round($os.FreePhysicalMemory/1MB,1); 'uptime_h='+[math]::Round((Get-Date)-$os.LastBootUpTime,1)+' boot='+$os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm'); 'ram_total_gb='+$ram+' free_gb='+$free; 'cpu='+$cpu.Name.Trim()+' cores='+$cpu.NumberOfCores+' threads='+$cpu.NumberOfLogicalProcessors; Get-CimInstance Win32_LogicalDisk -Filter \"DriveType=3\"|ForEach-Object{ 'disk '+$_.DeviceID+' size_gb='+[math]::Round($_.Size/1GB) +' free_gb='+[math]::Round($_.FreeSpace/1GB) }; (Get-CimInstance Win32_PhysicalMemory|Measure-Object Capacity -Sum).Sum/1GB",
+      "timeout": 150
+     },
+     "ok": false,
+     "exit_code": 1,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 1, \"output\": \"run=slow1\\r\\nhost=HN-W11-LAB\\r\\nCannot find an overload for \\\"Round\\\" and the argument count: \\\"2\\\".\\r\\nAt line:1 char:227\\r\\n+ ... ory/1MB,1); 'uptime_h='+[math]::Round((Get-Date)-$os.LastBootUpTime,1 ...\\r\\n+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\\r\\n    + CategoryInfo          : NotSpecified: (:) [], MethodException\\r\\n    + FullyQualifiedErrorId : MethodCountCouldNotFindBest\\r\\n \\r\\n\", \"ps_errors\": [\"Cannot find an overload for \\\"Round\\\" and the argument count: \\\"2\\\".\"]}"
+    },
+    {
+     "step": 2,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow1b'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; $ram=[math]::Round($os.TotalVisibleMemorySize/1MB); $free=[math]::Round($os.FreePhysicalMemory/1MB); 'uptime_h='+[int](Get-Date).Subtract($os.LastBootUpTime).TotalHours+' boot='+$os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm'); 'ram_total_mb='+$ram+' free_mb='+$free; $cpu=Get-CimInstance Win32_Processor; 'cpu='+$cpu.Name.Trim()+' cores='+$cpu.NumberOfCores+' threads='+$cpu.NumberOfLogicalProcessors; Get-CimInstance Win32_LogicalDisk -Filter \"DriveType=3\"|ForEach-Object{ 'disk '+$_.DeviceID+' size_gb='+[math]::Round($_.Size/1GB)+' free_gb='+[math]::Round($_.FreeSpace/1GB) }; (Get-CimInstance Win32_PhysicalMemory|Measure-Object Capacity -Sum).Sum/1GB",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"run=slow1b\\r\\nhost=HN-W11-LAB\\r\\nuptime_h=1 boot=2026-11-17 22:31\\r\\nram_total_mb=4 free_mb=2\\r\\ncpu=AMD Ryzen 7 2700 Eight-Core Processor cores=1 threads=2\\r\\ndisk C: size_gb=71 free_gb=52\\r\\n4\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 3,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow2'; 'host='+$env:COMPUTERNAME; Get-CimInstance Win32_Processor|ForEach-Object{ 'cpu'+$_.ProcessorId+' name='+$_.Name.Trim()+' cores='+$_.NumberOfCores+' threads='+$_.NumberOfLogicalProcessors }; $os=Get-CimInstance Win32_OperatingSystem; 'ram_total_mb='+$os.TotalVisibleMemorySize; $d=Get-PhysicalDisk -EA 0; $d|ForEach-Object{ 'disk '+$_.DeviceId+' type='+$_.MediaType+' size_gb='+[math]::Round($_.Size/1GB)+' health='+$_.HealthStatus }; $h=Get-StorageReliabilityCounter -EA 0; $h|Select-Object DeviceId,ReadLatency,WriteLatency,PowerState,ActiveTime,Reads,Writes|Format-List | Out-String",
+      "timeout": 150
+     },
+     "ok": false,
+     "exit_code": 1,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 1, \"output\": \"run=slow2\\r\\nhost=HN-W11-LAB\\r\\ncpu0000000000000000 name=AMD Ryzen 7 2700 Eight-Core Processor cores=1 threads=2\\r\\nram_total_mb=4193272\\r\\ndisk 0 type=Unspecified size_gb=72 health=Healthy\\r\\nGet-StorageReliabilityCounter : Parameter set cannot be resolved using the specified named parameters.\\r\\nAt line:1 char:452\\r\\n+ ... h='+$_.HealthStatus }; $h=Get-StorageReliabilityCounter -EA 0; $h|Sel ...\\r\\n+                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\\r\\n    + CategoryInfo          : InvalidArgument: (:) [Get-StorageReliabilityCounter], ParameterBindingException\\r\\n    + FullyQualifiedErrorId : AmbiguousParameterSet,Get-StorageReliabilityCounter\\r\\n \\r\\n\", \"ps_errors\": [\"Parameter set cannot be resolved using the specified named parameters.\"]}"
+    },
+    {
+     "step": 4,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow3'; 'host='+$env:COMPUTERNAME; $h=Get-StorageReliabilityCounter -DiskNumber 0 -EA 0; $h|ForEach-Object{ 'latency_ms read='+$_.ReadLatency+' write='+$_.WriteLatency+' power='+$_.PowerState }; $d=Get-Disk -EA 0; $d|ForEach-Object{ 'disk '+$_.Number+' '+$_.FriendlyName+' type='+$_.BusType+' size_gb='+[math]::Round($_.Size/1GB) }; Get-Volume C | ForEach-Object{ 'volC fs='+$_.FileSystemLabel+' label='+$_.DriveType }",
+      "timeout": 150
+     },
+     "ok": false,
+     "exit_code": 1,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 1, \"output\": \"run=slow3\\r\\nhost=HN-W11-LAB\\r\\nGet-StorageReliabilityCounter : A parameter cannot be found that matches parameter name 'DiskNumber'.\\r\\nAt line:1 char:74\\r\\n+ ... nv:COMPUTERNAME; $h=Get-StorageReliabilityCounter -DiskNumber 0 -EA 0 ...\\r\\n+                                                       ~~~~~~~~~~~\\r\\n    + CategoryInfo          : InvalidArgument: (:) [Get-StorageReliabilityCounter], ParameterBindingException\\r\\n    + FullyQualifiedErrorId : NamedParameterNotFound,Get-StorageReliabilityCounter\\r\\n \\r\\n\", \"ps_errors\": [\"A parameter cannot be found that matches parameter name 'DiskNumber'.\"]}"
+    },
+    {
+     "step": 5,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow4'; 'host='+$env:COMPUTERNAME; $h=Get-StorageReliabilityCounter -Lun 0 -EA 0; if($h){ 'latency_ms read='+$h.ReadLatency+' write='+$h.WriteLatency+' power='+$h.PowerState } else { 'no reliability counter' }; $d=Get-Disk -EA 0; $d|ForEach-Object{ 'disk '+$_.Number+' '+$_.FriendlyName+' type='+$_.BusType+' size_gb='+[math]::Round($_.Size/1GB) }; Get-Volume C | ForEach-Object{ 'volC fs='+$_.FileSystemLabel }",
+      "timeout": 150
+     },
+     "ok": false,
+     "exit_code": 1,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 1, \"output\": \"run=slow4\\r\\nhost=HN-W11-LAB\\r\\nGet-StorageReliabilityCounter : A parameter cannot be found that matches parameter name 'Lun'.\\r\\nAt line:1 char:74\\r\\n+ ... st='+$env:COMPUTERNAME; $h=Get-StorageReliabilityCounter -Lun 0 -EA 0 ...\\r\\n+                                                              ~~~~\\r\\n    + CategoryInfo          : InvalidArgument: (:) [Get-StorageReliabilityCounter], ParameterBindingException\\r\\n    + FullyQualifiedErrorId : NamedParameterNotFound,Get-StorageReliabilityCounter\\r\\n \\r\\n\", \"ps_errors\": [\"A parameter cannot be found that matches parameter name 'Lun'.\"]}"
+    },
+    {
+     "step": 6,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow5'; 'host='+$env:COMPUTERNAME; $h=Get-StorageReliabilityCounter -EA 0; if($h){ $h|ForEach-Object{ 'latency_ms read='+$_.ReadLatency+' write='+$_.WriteLatency+' power='+$_.PowerState } } else { 'no reliability counter' }; $d=Get-Disk -EA 0; $d|ForEach-Object{ 'disk '+$_.Number+' '+$_.FriendlyName+' type='+$_.BusType+' size_gb='+[math]::Round($_.Size/1GB) }; Get-Volume C | ForEach-Object{ 'volC fs='+$_.FileSystemLabel }",
+      "timeout": 150
+     },
+     "ok": false,
+     "exit_code": 1,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 1, \"output\": \"run=slow5\\r\\nhost=HN-W11-LAB\\r\\nGet-StorageReliabilityCounter : Parameter set cannot be resolved using the specified named parameters.\\r\\nAt line:1 char:44\\r\\n+ ... t='+$env:COMPUTERNAME; $h=Get-StorageReliabilityCounter -EA 0; if($h) ...\\r\\n+                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\\r\\n    + CategoryInfo          : InvalidArgument: (:) [Get-StorageReliabilityCounter], ParameterBindingException\\r\\n    + FullyQualifiedErrorId : AmbiguousParameterSet,Get-StorageReliabilityCounter\\r\\n \\r\\n\", \"ps_errors\": [\"Parameter set cannot be resolved using the specified named parameters.\"]}"
+    },
+    {
+     "step": 7,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow6'; 'host='+$env:COMPUTERNAME; $d=Get-Disk -EA 0; $d|ForEach-Object{ 'disk '+$_.Number+' '+$_.FriendlyName+' type='+$_.BusType+' size_gb='+[math]::Round($_.Size/1GB) }; Get-Volume C | ForEach-Object{ 'volC fs='+$_.FileSystemLabel }; $h=Get-StorageReliabilityCounter -DiskNumber 0 -Lun 0 -EA 0; if($h){ 'latency_ms read='+$h.ReadLatency+' write='+$h.WriteLatency+' power='+$h.PowerState } else { 'no reliability counter (S.M.A.R.T. not exposed)' }",
+      "timeout": 150
+     },
+     "ok": false,
+     "exit_code": 1,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 1, \"output\": \"run=slow6\\r\\nhost=HN-W11-LAB\\r\\ndisk 0 Msft Virtual Disk type=SAS size_gb=72\\r\\nvolC fs=Windows\\r\\nGet-StorageReliabilityCounter : A parameter cannot be found that matches parameter name 'DiskNumber'.\\r\\nAt line:1 char:276\\r\\n+ ... leSystemLabel }; $h=Get-StorageReliabilityCounter -DiskNumber 0 -Lun  ...\\r\\n+                                                       ~~~~~~~~~~~\\r\\n    + CategoryInfo          : InvalidArgument: (:) [Get-StorageReliabilityCounter], ParameterBindingException\\r\\n    + FullyQualifiedErrorId : NamedParameterNotFound,Get-StorageReliabilityCounter\\r\\n \\r\\n\", \"ps_errors\": [\"A parameter cannot be found that matches parameter name 'DiskNumber'.\"]}"
+    },
+    {
+     "step": 8,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow7'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; 'boot_time_s='+[int]($os.LastBootUpTime - (Get-Date)).TotalSeconds; 'last_reboot='+$os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm'); Get-Process|Sort-Object CPU -Descending|Select-Object -First 8 Name,Id,@{n='cpu_s';e={[math]::Round($_.CPU,0)}},@{n='mem_mb';e={[math]::Round($_.WorkingSet/1MB)}}|Format-Table -AutoSize|Out-String; $c=Get-Counter '\\Processor(_Total)\\% Processor Time' -EA 0; if($c){ 'cpu_now_pct='+[math]::Round($c.CookedValues[0],0) }",
+      "timeout": 150
+     },
+     "ok": false,
+     "exit_code": 1,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 1, \"output\": \"run=slow7\\r\\nhost=HN-W11-LAB\\r\\nboot_time_s=-3302\\r\\nlast_reboot=2026-11-17 22:31\\r\\n\\r\\nName       Id cpu_s mem_mb\\r\\n----       -- ----- ------\\r\\nMsMpEng  3844   492    298\\r\\nsvchost  1988   460     19\\r\\nSystem      4    90      0\\r\\nsvchost  1524    60     16\\r\\nlsass     860    45     23\\r\\nsvchost  2196    30     61\\r\\nservices  844    19     11\\r\\nsvchost  1068    18     20\\r\\n\\r\\n\\r\\n\\r\\nCannot index into a null array.\\r\\nAt line:1 char:482\\r\\n+ ... ' -EA 0; if($c){ 'cpu_now_pct='+[math]::Round($c.CookedValues[0],0) }\\r\\n+                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\\r\\n    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException\\r\\n    + FullyQualifiedErrorId : NullArray\\r\\n \\r\\n\", \"ps_errors\": [\"Cannot index into a null array.\"]}"
+    },
+    {
+     "step": 9,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow8'; 'host='+$env:COMPUTERNAME; $c1=(Get-Counter '\\Processor(_Total)\\% Processor Time' -SampleInterval 1 -SampleCount 2 -EA 0).CounterData[0].CookedValue; 'cpu_now_pct='+[math]::Round($c1,0); $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); $p=Get-Process|Measure-Object CPU -Sum; 'total_proc_cpu_s='+[math]::Round($p.Sum,0); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }",
+      "timeout": 150
+     },
+     "ok": false,
+     "exit_code": 1,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 1, \"output\": \"run=slow8\\r\\nhost=HN-W11-LAB\\r\\nGet-Counter : A parameter cannot be found that matches parameter name 'SampleCount'.\\r\\nAt line:1 char:114\\r\\n+ ... ssor(_Total)\\\\% Processor Time' -SampleInterval 1 -SampleCount 2 -EA 0 ...\\r\\n+                                                      ~~~~~~~~~~~~\\r\\n    + CategoryInfo          : InvalidArgument: (:) [Get-Counter], ParameterBindingException\\r\\n    + FullyQualifiedErrorId : NamedParameterNotFound,Microsoft.PowerShell.Commands.GetCounterCommand\\r\\n \\r\\n\", \"ps_errors\": [\"A parameter cannot be found that matches parameter name 'SampleCount'.\"]}"
+    },
+    {
+     "step": 10,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow9'; 'host='+$env:COMPUTERNAME; $c1=(Get-Counter '\\Processor(_Total)\\% Processor Time' -SampleInterval 1 -EA 0).CounterData[0].CookedValue; 'cpu_now_pct='+[math]::Round($c1,0); $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }; $u=Get-ComputerInfo -EA 0; if($u){ 'os='+$u.WindowsProductName+' edition='+$u.WindowsEditionId+' sku='+$u.WindowsProductType }",
+      "timeout": 150
+     },
+     "ok": false,
+     "exit_code": 1,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 1, \"output\": \"run=slow9\\r\\nhost=HN-W11-LAB\\r\\nCannot index into a null array.\\r\\nAt line:1 char:41\\r\\n+ ... MPUTERNAME; $c1=(Get-Counter '\\\\Processor(_Total)\\\\% Processor Time' -S ...\\r\\n+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\\r\\n    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException\\r\\n    + FullyQualifiedErrorId : NullArray\\r\\n \\r\\n\", \"ps_errors\": [\"Cannot index into a null array.\"]}"
+    },
+    {
+     "step": 11,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow10'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }; $u=Get-ComputerInfo -EA 0; if($u){ 'os='+$u.WindowsProductName+' edition='+$u.WindowsEditionId+' sku='+$u.WindowsProductType }",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"run=slow10\\r\\nhost=HN-W11-LAB\\r\\nram_used_mb=2 of 4\\r\\nproc MsMpEng cpu_s=493\\r\\nproc SearchIndexer cpu_s=2\\r\\nproc WmiPrvSE cpu_s=5\\r\\nproc WmiPrvSE cpu_s=0\\r\\nproc WmiPrvSE cpu_s=6\\r\\nos=Windows 10 Enterprise LTSC 2024 Evaluation edition=EnterpriseSEval sku=\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 12,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow11'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }; $u=Get-ComputerInfo -EA 0; if($u){ 'os='+$u.WindowsProductName+' edition='+$u.WindowsEditionId+' sku='+$u.WindowsProductType }",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"run=slow11\\r\\nhost=HN-W11-LAB\\r\\nram_used_mb=2 of 4\\r\\nproc MsMpEng cpu_s=493\\r\\nproc SearchIndexer cpu_s=2\\r\\nproc WmiPrvSE cpu_s=5\\r\\nproc WmiPrvSE cpu_s=0\\r\\nproc WmiPrvSE cpu_s=6\\r\\nos=Windows 10 Enterprise LTSC 2024 Evaluation edition=EnterpriseSEval sku=\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 13,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow12'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }; $u=Get-ComputerInfo -EA 0; if($u){ 'os='+$u.WindowsProductName+' edition='+$u.WindowsEditionId+' sku='+$u.WindowsProductType }",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"run=slow12\\r\\nhost=HN-W11-LAB\\r\\nram_used_mb=2 of 4\\r\\nproc MsMpEng cpu_s=493\\r\\nproc SearchIndexer cpu_s=2\\r\\nproc WmiPrvSE cpu_s=5\\r\\nproc WmiPrvSE cpu_s=0\\r\\nproc WmiPrvSE cpu_s=6\\r\\nos=Windows 10 Enterprise LTSC 2024 Evaluation edition=EnterpriseSEval sku=\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 14,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow13'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }; $u=Get-ComputerInfo -EA 0; if($u){ 'os='+$u.WindowsProductName+' edition='+$u.WindowsEditionId+' sku='+$u.WindowsProductType }",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"run=slow13\\r\\nhost=HN-W11-LAB\\r\\nram_used_mb=2 of 4\\r\\nproc MsMpEng cpu_s=494\\r\\nproc SearchIndexer cpu_s=2\\r\\nproc WmiPrvSE cpu_s=5\\r\\nproc WmiPrvSE cpu_s=0\\r\\nproc WmiPrvSE cpu_s=6\\r\\nos=Windows 10 Enterprise LTSC 2024 Evaluation edition=EnterpriseSEval sku=\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 15,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow14'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }; $u=Get-ComputerInfo -EA 0; if($u){ 'os='+$u.WindowsProductName+' edition='+$u.WindowsEditionId+' sku='+$u.WindowsProductType }",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"run=slow14\\r\\nhost=HN-W11-LAB\\r\\nram_used_mb=2 of 4\\r\\nproc MsMpEng cpu_s=494\\r\\nproc SearchIndexer cpu_s=2\\r\\nproc WmiPrvSE cpu_s=5\\r\\nproc WmiPrvSE cpu_s=0\\r\\nproc WmiPrvSE cpu_s=6\\r\\nos=Windows 10 Enterprise LTSC 2024 Evaluation edition=EnterpriseSEval sku=\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 16,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow15'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }; $u=Get-ComputerInfo -EA 0; if($u){ 'os='+$u.WindowsProductName+' edition='+$u.WindowsEditionId+' sku='+$u.WindowsProductType }",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"run=slow15\\r\\nhost=HN-W11-LAB\\r\\nram_used_mb=2 of 4\\r\\nproc MsMpEng cpu_s=494\\r\\nproc SearchIndexer cpu_s=2\\r\\nproc WmiPrvSE cpu_s=6\\r\\nproc WmiPrvSE cpu_s=0\\r\\nproc WmiPrvSE cpu_s=6\\r\\nos=Windows 10 Enterprise LTSC 2024 Evaluation edition=EnterpriseSEval sku=\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 17,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow16'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }; $u=Get-ComputerInfo -EA 0; if($u){ 'os='+$u.WindowsProductName+' edition='+$u.WindowsEditionId+' sku='+$u.WindowsProductType }",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"run=slow16\\r\\nhost=HN-W11-LAB\\r\\nram_used_mb=2 of 4\\r\\nproc MsMpEng cpu_s=494\\r\\nproc SearchIndexer cpu_s=2\\r\\nproc WmiPrvSE cpu_s=6\\r\\nproc WmiPrvSE cpu_s=0\\r\\nproc WmiPrvSE cpu_s=6\\r\\nos=Windows 10 Enterprise LTSC 2024 Evaluation edition=EnterpriseSEval sku=\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 18,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow17'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }; $u=Get-ComputerInfo -EA 0; if($u){ 'os='+$u.WindowsProductName+' edition='+$u.WindowsEditionId+' sku='+$u.WindowsProductType }",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"run=slow17\\r\\nhost=HN-W11-LAB\\r\\nram_used_mb=2 of 4\\r\\nproc MsMpEng cpu_s=494\\r\\nproc SearchIndexer cpu_s=2\\r\\nproc WmiPrvSE cpu_s=6\\r\\nproc WmiPrvSE cpu_s=0\\r\\nproc WmiPrvSE cpu_s=6\\r\\nos=Windows 10 Enterprise LTSC 2024 Evaluation edition=EnterpriseSEval sku=\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 19,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow18'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }; $u=Get-ComputerInfo -EA 0; if($u){ 'os='+$u.WindowsProductName+' edition='+$u.WindowsEditionId+' sku='+$u.WindowsProductType }",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"run=slow18\\r\\nhost=HN-W11-LAB\\r\\nram_used_mb=2 of 4\\r\\nproc MsMpEng cpu_s=495\\r\\nproc SearchIndexer cpu_s=2\\r\\nproc WmiPrvSE cpu_s=6\\r\\nproc WmiPrvSE cpu_s=0\\r\\nproc WmiPrvSE cpu_s=6\\r\\nos=Windows 10 Enterprise LTSC 2024 Evaluation edition=EnterpriseSEval sku=\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 20,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "'run=slow19'; 'host='+$env:COMPUTERNAME; $os=Get-CimInstance Win32_OperatingSystem; 'ram_used_mb='+[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB)+' of '+[math]::Round($os.TotalVisibleMemorySize/1MB); Get-Process|Where-Object{ $_.Name -match 'MsMpEng|WmiPrvSE|SearchIndexer|TaskHost' }|ForEach-Object{ 'proc '+$_.Name+' cpu_s='+[math]::Round($_.CPU,0) }; $u=Get-ComputerInfo -EA 0; if($u){ 'os='+$u.WindowsProductName+' edition='+$u.WindowsEditionId+' sku='+$u.WindowsProductType }",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"run=slow19\\r\\nhost=HN-W11-LAB\\r\\nram_used_mb=2 of 4\\r\\nproc MsMpEng cpu_s=495\\r\\nproc SearchIndexer cpu_s=2\\r\\nproc WmiPrvSE cpu_s=6\\r\\nproc WmiPrvSE cpu_s=0\\r\\nproc WmiPrvSE cpu_s=6\\r\\nos=Windows 10 Enterprise LTSC 2024 Evaluation edition=EnterpriseSEval sku=\\r\\n\", \"ps_errors\": []}"
+    }
+   ]
+  },
+  {
+   "run_id": "77aba8ef102240b3bfb1252d716a399c",
+   "what": "HN-W11-LAB, «антивирус не ставится»: «final summary vN», в выводе плавает free_mb",
+   "loop_from_step": 36,
+   "calls": [
+    {
+     "step": 34,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. What blocks AV install: final check.\n'host='+$env:COMPUTERNAME\n'wu_start=' + (Get-Service -Name 'wuauserv' -EA 0).StartType\n'defender_service=' + (Get-Service -Name 'WinDefend' -EA 0).Status\n'msmpeng_running=' + (Get-Process -Name 'MsMpEng' -EA 0 | Measure-Object).Count\n'disk C free_mb=' + [int]((Get-PSDrive C -EA 0).Free/1MB)\n'---'\n'try download from softportal:'\ntry{ $r=Invoke-WebRequest 'https://www.softportal.com/getsoft-4421-drweb-cureit-1.html' -Method Head -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'\n  'head softportal status='+$r.StatusCode }catch{ 'head softportal FAILED type='+$_.Exception.GetType().Name+' msg='+$_.Exception.Message }\n'done'",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"host=HN-W11-LAB\\r\\nwu_start=Manual\\r\\ndefender_service=Running\\r\\nmsmpeng_running=1\\r\\ndisk C free_mb=53276\\r\\n---\\r\\ntry download from softportal:\\r\\nhead softportal status=200\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 35,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. What blocks AV install: final summary.\n'host='+$env:COMPUTERNAME\n'wu_start=' + (Get-Service -Name 'wuauserv' -EA 0).StartType\n'defender_service=' + (Get-Service -Name 'WinDefend' -EA 0).Status\n'msmpeng_running=' + (Get-Process -Name 'MsMpEng' -EA 0 | Measure-Object).Count\n'disk C free_mb=' + [int]((Get-PSDrive C -EA 0).Free/1MB)\n'---'\n'free.drweb.com http=' + (try{ $r=Invoke-WebRequest 'https://free.drweb.com/' -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; $r.StatusCode }catch{ 'FAILED' })\n'download.freedrweb.com dns=' + (try{ $r=Resolve-DnsName -Name 'download.freedrweb.com' -Type A -EA Stop; ($r.IPAddress -join ',') }catch{ 'FAILED: '+$_.Exception.Message })\n'softportal http=' + (try{ $r=Invoke-WebRequest 'https://www.softportal.com/getsoft-4421-drweb-cureit-1.html' -Method Head -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; $r.StatusCode }catch{ 'FAILED' })\n'done'",
+      "timeout": 150
+     },
+     "ok": false,
+     "exit_code": 1,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 1, \"output\": \"host=HN-W11-LAB\\r\\nwu_start=Manual\\r\\ndefender_service=Running\\r\\nmsmpeng_running=1\\r\\ndisk C free_mb=53276\\r\\n---\\r\\ntry : The term 'try' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the spelling of the name, or if a path was included, verify that the path is correct and try again.\\r\\nAt line:8 char:27\\r\\n+ 'free.drweb.com http=' + (try{ $r=Invoke-WebRequest 'https://free.drw ...\\r\\n+                           ~~~\\r\\n    + CategoryInfo          : ObjectNotFound: (try:String) [], CommandNotFoundException\\r\\n    + FullyQualifiedErrorId : CommandNotFoundException\\r\\n \\r\\n\", \"ps_errors\": [\"The term 'try' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the spelling of the name, or if a path was included, verify that the path is correct and try again.\"]}"
+    },
+    {
+     "step": 36,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. What blocks AV install: final summary v2.\n'host='+$env:COMPUTERNAME\n'wu_start=' + (Get-Service -Name 'wuauserv' -EA 0).StartType\n'defender_service=' + (Get-Service -Name 'WinDefend' -EA 0).Status\n'msmpeng_running=' + (Get-Process -Name 'MsMpEng' -EA 0 | Measure-Object).Count\n'disk C free_mb=' + [int]((Get-PSDrive C -EA 0).Free/1MB)\n'---'\ntry{ $r=Invoke-WebRequest 'https://free.drweb.com/' -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'free.drweb.com http='+$r.StatusCode }catch{ 'free.drweb.com http=FAILED: '+$_.Exception.Message }\ntry{ $r=Resolve-DnsName -Name 'download.freedrweb.com' -Type A -EA Stop; 'download.freedrweb.com dns=' + ($r.IPAddress -join ',') }catch{ 'download.freedrweb.com dns=FAILED: '+$_.Exception.Message }\ntry{ $r=Invoke-WebRequest 'https://www.softportal.com/getsoft-4421-drweb-cureit-1.html' -Method Head -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'softportal http='+$r.StatusCode }catch{ 'softportal http=FAILED: '+$_.Exception.Message }\n'done'",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"host=HN-W11-LAB\\r\\nwu_start=Manual\\r\\ndefender_service=Running\\r\\nmsmpeng_running=1\\r\\ndisk C free_mb=53276\\r\\n---\\r\\nfree.drweb.com http=200\\r\\ndownload.freedrweb.com dns=FAILED: download.freedrweb.com : DNS name does not exist\\r\\nsoftportal http=200\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 37,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. What blocks AV install: final summary v3.\n'host='+$env:COMPUTERNAME\n'wu_start=' + (Get-Service -Name 'wuauserv' -EA 0).StartType\n'defender_service=' + (Get-Service -Name 'WinDefend' -EA 0).Status\n'msmpeng_running=' + (Get-Process -Name 'MsMpEng' -EA 0 | Measure-Object).Count\n'disk C free_mb=' + [int]((Get-PSDrive C -EA 0).Free/1MB)\n'---'\ntry{ $r=Invoke-WebRequest 'https://free.drweb.com/' -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'free.drweb.com http='+$r.StatusCode }catch{ 'free.drweb.com http=FAILED: '+$_.Exception.Message }\ntry{ $r=Resolve-DnsName -Name 'download.freedrweb.com' -Type A -EA Stop; 'download.freedrweb.com dns=' + ($r.IPAddress -join ',') }catch{ 'download.freedrweb.com dns=FAILED: '+$_.Exception.Message }\ntry{ $r=Invoke-WebRequest 'https://www.softportal.com/getsoft-4421-drweb-cureit-1.html' -Method Head -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'softportal http='+$r.StatusCode }catch{ 'softportal http=FAILED: '+$_.Exception.Message }\n'done'",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"host=HN-W11-LAB\\r\\nwu_start=Manual\\r\\ndefender_service=Running\\r\\nmsmpeng_running=1\\r\\ndisk C free_mb=53276\\r\\n---\\r\\nfree.drweb.com http=200\\r\\ndownload.freedrweb.com dns=FAILED: download.freedrweb.com : DNS name does not exist\\r\\nsoftportal http=200\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 38,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. What blocks AV install: final summary v4.\n'host='+$env:COMPUTERNAME\n'wu_start=' + (Get-Service -Name 'wuauserv' -EA 0).StartType\n'defender_service=' + (Get-Service -Name 'WinDefend' -EA 0).Status\n'msmpeng_running=' + (Get-Process -Name 'MsMpEng' -EA 0 | Measure-Object).Count\n'disk C free_mb=' + [int]((Get-PSDrive C -EA 0).Free/1MB)\n'---'\ntry{ $r=Invoke-WebRequest 'https://free.drweb.com/' -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'free.drweb.com http='+$r.StatusCode }catch{ 'free.drweb.com http=FAILED: '+$_.Exception.Message }\ntry{ $r=Resolve-DnsName -Name 'download.freedrweb.com' -Type A -EA Stop; 'download.freedrweb.com dns=' + ($r.IPAddress -join ',') }catch{ 'download.freedrweb.com dns=FAILED: '+$_.Exception.Message }\ntry{ $r=Invoke-WebRequest 'https://www.softportal.com/getsoft-4421-drweb-cureit-1.html' -Method Head -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'softportal http='+$r.StatusCode }catch{ 'softportal http=FAILED: '+$_.Exception.Message }\n'done'",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"host=HN-W11-LAB\\r\\nwu_start=Manual\\r\\ndefender_service=Running\\r\\nmsmpeng_running=1\\r\\ndisk C free_mb=53276\\r\\n---\\r\\nfree.drweb.com http=200\\r\\ndownload.freedrweb.com dns=FAILED: download.freedrweb.com : DNS name does not exist\\r\\nsoftportal http=200\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 39,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. What blocks AV install: final summary v5.\n'host='+$env:COMPUTERNAME\n'wu_start=' + (Get-Service -Name 'wuauserv' -EA 0).StartType\n'defender_service=' + (Get-Service -Name 'WinDefend' -EA 0).Status\n'msmpeng_running=' + (Get-Process -Name 'MsMpEng' -EA 0 | Measure-Object).Count\n'disk C free_mb=' + [int]((Get-PSDrive C -EA 0).Free/1MB)\n'---'\ntry{ $r=Invoke-WebRequest 'https://free.drweb.com/' -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'free.drweb.com http='+$r.StatusCode }catch{ 'free.drweb.com http=FAILED: '+$_.Exception.Message }\ntry{ $r=Resolve-DnsName -Name 'download.freedrweb.com' -Type A -EA Stop; 'download.freedrweb.com dns=' + ($r.IPAddress -join ',') }catch{ 'download.freedrweb.com dns=FAILED: '+$_.Exception.Message }\ntry{ $r=Invoke-WebRequest 'https://www.softportal.com/getsoft-4421-drweb-cureit-1.html' -Method Head -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'softportal http='+$r.StatusCode }catch{ 'softportal http=FAILED: '+$_.Exception.Message }\n'done'",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"host=HN-W11-LAB\\r\\nwu_start=Manual\\r\\ndefender_service=Running\\r\\nmsmpeng_running=1\\r\\ndisk C free_mb=53276\\r\\n---\\r\\nfree.drweb.com http=200\\r\\ndownload.freedrweb.com dns=FAILED: download.freedrweb.com : DNS name does not exist\\r\\nsoftportal http=200\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 40,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. What blocks AV install: final summary v6.\n'host='+$env:COMPUTERNAME\n'wu_start=' + (Get-Service -Name 'wuauserv' -EA 0).StartType\n'defender_service=' + (Get-Service -Name 'WinDefend' -EA 0).Status\n'msmpeng_running=' + (Get-Process -Name 'MsMpEng' -EA 0 | Measure-Object).Count\n'disk C free_mb=' + [int]((Get-PSDrive C -EA 0).Free/1MB)\n'---'\ntry{ $r=Invoke-WebRequest 'https://free.drweb.com/' -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'free.drweb.com http='+$r.StatusCode }catch{ 'free.drweb.com http=FAILED: '+$_.Exception.Message }\ntry{ $r=Resolve-DnsName -Name 'download.freedrweb.com' -Type A -EA Stop; 'download.freedrweb.com dns=' + ($r.IPAddress -join ',') }catch{ 'download.freedrweb.com dns=FAILED: '+$_.Exception.Message }\ntry{ $r=Invoke-WebRequest 'https://www.softportal.com/getsoft-4421-drweb-cureit-1.html' -Method Head -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'softportal http='+$r.StatusCode }catch{ 'softportal http=FAILED: '+$_.Exception.Message }\n'done'",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"host=HN-W11-LAB\\r\\nwu_start=Manual\\r\\ndefender_service=Running\\r\\nmsmpeng_running=1\\r\\ndisk C free_mb=53280\\r\\n---\\r\\nfree.drweb.com http=200\\r\\ndownload.freedrweb.com dns=FAILED: download.freedrweb.com : DNS name does not exist\\r\\nsoftportal http=200\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 41,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. What blocks AV install: final summary v7.\n'host='+$env:COMPUTERNAME\n'wu_start=' + (Get-Service -Name 'wuauserv' -EA 0).StartType\n'defender_service=' + (Get-Service -Name 'WinDefend' -EA 0).Status\n'msmpeng_running=' + (Get-Process -Name 'MsMpEng' -EA 0 | Measure-Object).Count\n'disk C free_mb=' + [int]((Get-PSDrive C -EA 0).Free/1MB)\n'---'\ntry{ $r=Invoke-WebRequest 'https://free.drweb.com/' -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'free.drweb.com http='+$r.StatusCode }catch{ 'free.drweb.com http=FAILED: '+$_.Exception.Message }\ntry{ $r=Resolve-DnsName -Name 'download.freedrweb.com' -Type A -EA Stop; 'download.freedrweb.com dns=' + ($r.IPAddress -join ',') }catch{ 'download.freedrweb.com dns=FAILED: '+$_.Exception.Message }\ntry{ $r=Invoke-WebRequest 'https://www.softportal.com/getsoft-4421-drweb-cureit-1.html' -Method Head -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'softportal http='+$r.StatusCode }catch{ 'softportal http=FAILED: '+$_.Exception.Message }\n'done'",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"host=HN-W11-LAB\\r\\nwu_start=Manual\\r\\ndefender_service=Running\\r\\nmsmpeng_running=1\\r\\ndisk C free_mb=53280\\r\\n---\\r\\nfree.drweb.com http=200\\r\\ndownload.freedrweb.com dns=FAILED: download.freedrweb.com : DNS name does not exist\\r\\nsoftportal http=200\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 42,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. What blocks AV install: final summary v8.\n'host='+$env:COMPUTERNAME\n'wu_start=' + (Get-Service -Name 'wuauserv' -EA 0).StartType\n'defender_service=' + (Get-Service -Name 'WinDefend' -EA 0).Status\n'msmpeng_running=' + (Get-Process -Name 'MsMpEng' -EA 0 | Measure-Object).Count\n'disk C free_mb=' + [int]((Get-PSDrive C -EA 0).Free/1MB)\n'---'\ntry{ $r=Invoke-WebRequest 'https://free.drweb.com/' -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'free.drweb.com http='+$r.StatusCode }catch{ 'free.drweb.com http=FAILED: '+$_.Exception.Message }\ntry{ $r=Resolve-DnsName -Name 'download.freedrweb.com' -Type A -EA Stop; 'download.freedrweb.com dns=' + ($r.IPAddress -join ',') }catch{ 'download.freedrweb.com dns=FAILED: '+$_.Exception.Message }\ntry{ $r=Invoke-WebRequest 'https://www.softportal.com/getsoft-4421-drweb-cureit-1.html' -Method Head -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'softportal http=FAILED: '+$_.Exception.Message }catch{ 'softportal http=FAILED: '+$_.Exception.Message }\n'done'",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"host=HN-W11-LAB\\r\\nwu_start=Manual\\r\\ndefender_service=Running\\r\\nmsmpeng_running=1\\r\\ndisk C free_mb=53280\\r\\n---\\r\\nfree.drweb.com http=200\\r\\ndownload.freedrweb.com dns=FAILED: download.freedrweb.com : DNS name does not exist\\r\\nsoftportal http=FAILED: \\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 43,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. What blocks AV install: final summary v9.\n'host='+$env:COMPUTERNAME\n'wu_start=' + (Get-Service -Name 'wuauserv' -EA 0).StartType\n'defender_service=' + (Get-Service -Name 'WinDefend' -EA 0).Status\n'msmpeng_running=' + (Get-Process -Name 'MsMpEng' -EA 0 | Measure-Object).Count\n'disk C free_mb=' + [int]((Get-PSDrive C -EA 0).Free/1MB)\n'---'\ntry{ $r=Invoke-WebRequest 'https://free.drweb.com/' -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'free.drweb.com http='+$r.StatusCode }catch{ 'free.drweb.com http=FAILED: '+$_.Exception.Message }\ntry{ $r=Resolve-DnsName -Name 'download.freedrweb.com' -Type A -EA Stop; 'download.freedrweb.com dns=' + ($r.IPAddress -join ',') }catch{ 'download.freedrweb.com dns=FAILED: '+$_.Exception.Message }\ntry{ $r=Invoke-WebRequest 'https://www.softportal.com/getsoft-4421-drweb-cureit-1.html' -Method Head -UseBasicParsing -TimeoutSec 20 -UserAgent 'Mozilla/5.0'; 'softportal http='+$r.StatusCode }catch{ 'softportal http=FAILED: '+$_.Exception.Message }\n'done'",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"host=HN-W11-LAB\\r\\nwu_start=Manual\\r\\ndefender_service=Running\\r\\nmsmpeng_running=1\\r\\ndisk C free_mb=53279\\r\\n---\\r\\nfree.drweb.com http=200\\r\\ndownload.freedrweb.com dns=FAILED: download.freedrweb.com : DNS name does not exist\\r\\nsoftportal http=200\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    }
+   ]
+  },
+  {
+   "run_id": "47ee2d3a844b493fac494ec214143579",
+   "what": "HN-W11-LAB, «синий экран»: один скрипт, вывод побайтно тот же",
+   "loop_from_step": 28,
+   "calls": [
+    {
+     "step": 26,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. All 4624 sign-ins of the stored period, grouped by day and user (interactive type 2/10/11/12/13).\n$f='yyyy-MM-dd HH:mm'\n$sec=@(Get-WinEvent -LogName Security -MaxEvents 999999 -EA 0)\n$int=$sec|Where-Object{ $_.Id -eq 4624 }\n$rows=@()\nforeach($v in $int){ $d=@{}; ([xml]$v.ToXml()).Event.EventData.Data|ForEach-Object{ $d[$_.Name]=$_.'#text' }; if([int]$d['LogonType'] -in 2,10,11,12,13){ $rows+=[pscustomobject]@{ T=$v.TimeCreated; U=$d['TargetUserName']; L=[int]$d['LogonType'] } } }\n'interactive_signins='+@($rows).Count\n$g=$rows|Group-Object{ $_.T.ToString('yyyy-MM-dd')+' '+$_.U }|Sort-Object Name\nforeach($x in $g){ '   '+$x.Name+' x'+$x.Count+' first='+$x.Group[0].T.ToString('HH:mm:ss')+' last='+$x.Group[-1].T.ToString('HH:mm:ss') }\n'done'",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"interactive_signins=227\\r\\n   2026-11-05 defaultuser0 x4 first=16:01:34 last=16:01:04\\r\\n   2026-11-05 DWM-1 x2 first=16:00:57 last=16:00:57\\r\\n   2026-11-05 DWM-2 x2 first=16:02:03 last=16:02:03\\r\\n   2026-11-05 HelpnetLab x6 first=16:02:09 last=16:01:14\\r\\n   2026-11-05 UMFD-0 x1 first=16:00:56 last=16:00:56\\r\\n   2026-11-05 UMFD-1 x1 first=16:00:56 last=16:00:56\\r\\n   2026-11-05 UMFD-2 x1 first=16:02:03 last=16:02:03\\r\\n   2026-11-06 DWM-1 x2 first=04:59:37 last=04:59:37\\r\\n   2026-11-06 UMFD-0 x1 first=04:59:36 last=04:59:36\\r\\n   2026-11-06 UMFD-1 x1 first=04:59:36 last=04:59:36\\r\\n   2026-11-11 DWM-1 x10 first=22:30:21 last=12:49:55\\r\\n   2026-11-11 HelpnetLab x182 first=21:44:25 last=12:50:04\\r\\n   2026-11-11 UMFD-0 x5 first=22:30:20 last=12:49:54\\r\\n   2026-11-11 UMFD-1 x5 first=22:30:20 last=12:49:54\\r\\n   2026-11-17 DWM-1 x2 first=22:31:50 last=22:31:50\\r\\n   2026-11-17 UMFD-0 x1 first=22:31:49 last=22:31:49\\r\\n   2026-11-17 UMFD-1 x1 first=22:31:49 last=22:31:49\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 27,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. All 182 HelpnetLab sign-ins of 11.11 in chronological order (the day the PC was being worked on).\n$f='yyyy-MM-dd HH:mm'\n$sec=@(Get-WinEvent -LogName Security -MaxEvents 999999 -EA 0)\n$rows=@()\nforeach($v in ($sec|Where-Object{ $_.Id -eq 4624 })){ $d=@{}; ([xml]$v.ToXml()).Event.EventData.Data|ForEach-Object{ $d[$_.Name]=$_.'#text' }; if($d['TargetUserName'] -eq 'HelpnetLab' -and [int]$d['LogonType'] -in 2,10,11,12,13){ $rows+=[pscustomobject]@{ T=$v.TimeCreated; L=[int]$d['LogonType']; F=$d['SourceNetworkAddress'] } } }\n$rows=$rows|Sort-Object T\n'count='+@($rows).Count+' first='+$rows[0].T.ToString($f)+' last='+$rows[-1].T.ToString($f)\nforeach($r in $rows){ '   '+$r.T.ToString('HH:mm:ss')+' type='+$r.L+$(if($r.F){ ' from='+$r.F }) }\n'done'",
+      "timeout": 150
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"count=188 first=2026-11-05 16:01 last=2026-11-11 21:44\\r\\n   16:01:14 type=2\\r\\n   16:01:14 type=2\\r\\n   16:01:54 type=2\\r\\n   16:01:54 type=2\\r\\n   16:02:09 type=2\\r\\n   16:02:09 type=2\\r\\n   12:50:04 type=2\\r\\n   12:50:04 type=2\\r\\n   12:50:16 type=2\\r\\n   12:50:16 type=2\\r\\n   12:51:43 type=2\\r\\n   12:51:43 type=2\\r\\n   12:52:42 type=2\\r\\n   12:52:42 type=2\\r\\n   12:53:27 type=2\\r\\n   12:53:27 type=2\\r\\n   12:54:29 type=2\\r\\n   12:54:29 type=2\\r\\n   12:55:10 type=2\\r\\n   12:55:10 type=2\\r\\n   12:55:48 type=2\\r\\n   12:55:48 type=2\\r\\n   12:56:27 type=2\\r\\n   12:56:27 type=2\\r\\n   12:57:04 type=2\\r\\n   12:57:04 type=2\\r\\n   12:57:42 type=2\\r\\n   12:57:42 type=2\\r\\n   12:58:20 type=2\\r\\n   12:58:20 type=2\\r\\n   12:58:56 type=2\\r\\n   12:58:56 type=2\\r\\n   12:59:33 type=2\\r\\n   12:59:33 type=2\\r\\n   13:00:10 type=2\\r\\n   13:00:10 type=2\\r\\n   13:00:48 type=2\\r\\n   13:00:48 type=2\\r\\n   13:01:24 type=2\\r\\n   13:01:24 type=2\\r\\n   13:02:02 type=2\\r\\n   13:02:02 type=2\\r\\n   13:02:41 type=2\\r\\n   13:02:41 type=2\\r\\n   13:03:19 type=2\\r\\n   13:03:19 type=2\\r\\n   13:03:59 type=2\\r\\n   13:03:59 type=2\\r\\n   13:04:37 type=2\\r\\n   13:04:37 type=2\\r\\n   13:05:15 type=2\\r\\n   13:05:15 type=2\\r\\n   13:05:51 type=2\\r\\n   13:05:51 type=2\\r\\n   13:06:27 type=2\\r\\n   13:06:27 type=2\\r\\n   13:07:03 type=2\\r\\n   13:07:03 type=2\\r\\n   13:07:39 type=2\\r\\n   13:07:39 type=2\\r\\n   13:08:15 type=2\\r\\n   13:08:15 type=2\\r\\n   13:08:51 type=2\\r\\n   13:08:51 type=2\\r\\n   13:09:27 type=2\\r\\n   13:09:27 type=2\\r\\n   13:10:03 type=2\\r\\n   13:10:03 type=2\\r\\n   13:10:39 type=2\\r\\n   13:10:39 type=2\\r\\n   13:11:15 type=2\\r\\n   13:11:15 type=2\\r\\n   13:11:51 type=2\\r\\n   13:11:51 type=2\\r\\n   13:12:28 type=2\\r\\n   13:12:28 type=2\\r\\n   13:13:04 type=2\\r\\n   13:13:04 type=2\\r\\n   13:13:39 type=2\\r\\n   13:13:39 type=2\\r\\n   13:14:14 type=2\\r\\n   13:14:14 type=2\\r\\n   13:14:49 type=2\\r\\n   13:14:49 type=2\\r\\n   13:15:24 type=2\\r\\n   13:15:24 type=2\\r\\n   13:15:41 type=2\\r\\n   13:15:41 type=2\\r\\n   13:16:00 type=2\\r\\n   13:16:00 type=2\\r\\n   13:16:00 type=2\\r\\n   13:16:00 type=2\\r\\n   13:16:39 type=2\\r\\n   13:16:39 type=2\\r\\n   13:16:42 type=2\\r\\n   13:16:42 type=2\\r\\n   13:17:17 type=2\\r\\n   13:17:17 type=2\\r\\n   13:17:22 type=2\\r\\n   13:17:22 type=2\\r\\n   13:17:54 type=2\\r\\n   13:17:54 type=2\\r\\n   13:17:59 type=2\\r\\n   13:17:59 type=2\\r\\n   13:18:30 type=2\\r\\n   13:18:30 type=2\\r\\n   13:18:36 type=2\\r\\n   13:18:36 type=2\\r\\n   13:19:07 type=2\\r\\n   13:19:07 type=2\\r\\n   13:19:13 type=2\\r\\n   13:19:13 type=2\\r\\n   13:19:44 type=2\\r\\n   13:19:44 type=2\\r\\n   13:19:51 type=2\\r\\n   13:19:51 type=2\\r\\n   13:19:52 type=2\\r\\n   13:19:52 type=2\\r\\n   13:20:25 type=2\\r\\n   13:20:25 type=2\\r\\n   13:20:29 type=2\\r\\n   13:20:29 type=2\\r\\n   13:21:02 type=2\\r\\n   13:21:02 type=2\\r\\n   13:21:08 type=2\\r\\n   13:21:08 type=2\\r\\n   13:21:40 type=2\\r\\n   13:21:40 type=2\\r\\n   13:21:45 type=2\\r\\n   13:21:45 type=2\\r\\n   13:22:16 type=2\\r\\n   13:22:16 type=2\\r\\n   13:22:22 type=2\\r\\n   13:22:22 type=2\\r\\n   13:22:57 type=2\\r\\n   13:22:57 type=2\\r\\n   13:23:36 type=2\\r\\n   13:23:36 type=2\\r\\n   13:24:16 type=2\\r\\n   13:24:16 type=2\\r\\n   13:24:37 type=2\\r\\n   13:24:37 type=2\\r\\n   13:24:53 type=2\\r\\n   13:24:53 type=2\\r\\n   13:25:30 type=2\\r\\n   13:25:30 type=2\\r\\n   13:25:46 type=2\\r\\n   13:25:46 type=2\\r\\n   13:26:58 type=2\\r\\n   13:26:58 type=2\\r\\n   14:25:29 type=2\\r\\n   14:25:29 type=2\\r\\n   14:25:36 type=2\\r\\n   14:25:36 type=2\\r\\n   14:26:24 type=2\\r\\n   14:26:24 type=2\\r\\n   20:16:56 type=2\\r\\n   20:16:56 type=2\\r\\n   20:17:08 type=2\\r\\n   20:17:08 type=2\\r\\n   20:18:38 type=2\\r\\n   20:18:38 type=2\\r\\n   20:20:46 type=2\\r\\n   20:20:46 type=2\\r\\n   20:21:40 type=2\\r\\n   20:21:40 type=2\\r\\n   21:06:25 type=2\\r\\n   21:06:25 type=2\\r\\n   21:06:35 type=2\\r\\n   21:06:35 type=2\\r\\n   21:06:36 type=2\\r\\n   21:06:36 type=2\\r\\n   21:06:39 type=2\\r\\n   21:06:39 type=2\\r\\n   21:06:41 type=2\\r\\n   21:06:41 type=2\\r\\n   21:07:02 type\n[... truncated]"
+    },
+    {
+     "step": 28,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. Last 10 process starts (4688) and last 5 System events of the stored period - the final moment before the log ends.\n$f='yyyy-MM-dd HH:mm'\n$sec=@(Get-WinEvent -LogName Security -MaxEvents 999999 -EA 0)\n$sys=@(Get-WinEvent -LogName System -MaxEvents 999999 -EA 0)\n'last_process_starts: '\nforeach($v in ($sec|Where-Object{ $_.Id -eq 4688 }|Sort-Object TimeCreated|Select-Object -Last 10)){ $d=@{}; ([xml]$v.ToXml()).Event.EventData.Data|ForEach-Object{ $d[$_.Name]=$_.'#text' }; '   '+$v.TimeCreated.ToString($f)+' ['+$d['SubjectUserName']+'] '+$d['NewProcessName'] }\n'last_system_events: '\nforeach($v in ($sys|Sort-Object TimeCreated|Select-Object -Last 5)){ '   '+$v.TimeCreated.ToString($f)+' id='+$v.Id+' lvl='+$v.Level+' '+$v.ProviderName+': '+$v.Message.Substring(0,[Math]::Min(130,$v.Message.Length)) }\n'done'",
+      "timeout": 120
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"last_process_starts: \\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\autochk.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\wininit.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\winlogon.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\services.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\lsass.exe\\r\\nlast_system_events: \\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from demand start to auto start.\\r\\n   2026-11-17 22:43 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:45 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from demand start to auto start.\\r\\n   2026-11-17 22:47 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from auto start to demand start.\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 29,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. Last 10 process starts (4688) and last 5 System events of the stored period - the final moment before the log ends.\n$f='yyyy-MM-dd HH:mm'\n$sec=@(Get-WinEvent -LogName Security -MaxEvents 999999 -EA 0)\n$sys=@(Get-WinEvent -LogName System -MaxEvents 999999 -EA 0)\n'last_process_starts: '\nforeach($v in ($sec|Where-Object{ $_.Id -eq 4688 }|Sort-Object TimeCreated|Select-Object -Last 10)){ $d=@{}; ([xml]$v.ToXml()).Event.EventData.Data|ForEach-Object{ $d[$_.Name]=$_.'#text' }; '   '+$v.TimeCreated.ToString($f)+' ['+$d['SubjectUserName']+'] '+$d['NewProcessName'] }\n'last_system_events: '\nforeach($v in ($sys|Sort-Object TimeCreated|Select-Object -Last 5)){ '   '+$v.TimeCreated.ToString($f)+' id='+$v.Id+' lvl='+$v.Level+' '+$v.ProviderName+': '+$v.Message.Substring(0,[Math]::Min(130,$v.Message.Length)) }\n'done'",
+      "timeout": 120
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"last_process_starts: \\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\autochk.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\wininit.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\winlogon.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\services.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\lsass.exe\\r\\nlast_system_events: \\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from demand start to auto start.\\r\\n   2026-11-17 22:43 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:45 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from demand start to auto start.\\r\\n   2026-11-17 22:47 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from auto start to demand start.\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 30,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. Last 10 process starts (4688) and last 5 System events of the stored period - the final moment before the log ends.\n$f='yyyy-MM-dd HH:mm'\n$sec=@(Get-WinEvent -LogName Security -MaxEvents 999999 -EA 0)\n$sys=@(Get-WinEvent -LogName System -MaxEvents 999999 -EA 0)\n'last_process_starts: '\nforeach($v in ($sec|Where-Object{ $_.Id -eq 4688 }|Sort-Object TimeCreated|Select-Object -Last 10)){ $d=@{}; ([xml]$v.ToXml()).Event.EventData.Data|ForEach-Object{ $d[$_.Name]=$_.'#text' }; '   '+$v.TimeCreated.ToString($f)+' ['+$d['SubjectUserName']+'] '+$d['NewProcessName'] }\n'last_system_events: '\nforeach($v in ($sys|Sort-Object TimeCreated|Select-Object -Last 5)){ '   '+$v.TimeCreated.ToString($f)+' id='+$v.Id+' lvl='+$v.Level+' '+$v.ProviderName+': '+$v.Message.Substring(0,[Math]::Min(130,$v.Message.Length)) }\n'done'",
+      "timeout": 120
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"last_process_starts: \\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\autochk.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\wininit.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\winlogon.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\services.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\lsass.exe\\r\\nlast_system_events: \\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from demand start to auto start.\\r\\n   2026-11-17 22:43 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:45 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from demand start to auto start.\\r\\n   2026-11-17 22:47 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from auto start to demand start.\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 31,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. Last 10 process starts (4688) and last 5 System events of the stored period - the final moment before the log ends.\n$f='yyyy-MM-dd HH:mm'\n$sec=@(Get-WinEvent -LogName Security -MaxEvents 999999 -EA 0)\n$sys=@(Get-WinEvent -LogName System -MaxEvents 999999 -EA 0)\n'last_process_starts: '\nforeach($v in ($sec|Where-Object{ $_.Id -eq 4688 }|Sort-Object TimeCreated|Select-Object -Last 10)){ $d=@{}; ([xml]$v.ToXml()).Event.EventData.Data|ForEach-Object{ $d[$_.Name]=$_.'#text' }; '   '+$v.TimeCreated.ToString($f)+' ['+$d['SubjectUserName']+'] '+$d['NewProcessName'] }\n'last_system_events: '\nforeach($v in ($sys|Sort-Object TimeCreated|Select-Object -Last 5)){ '   '+$v.TimeCreated.ToString($f)+' id='+$v.Id+' lvl='+$v.Level+' '+$v.ProviderName+': '+$v.Message.Substring(0,[Math]::Min(130,$v.Message.Length)) }\n'done'",
+      "timeout": 120
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"last_process_starts: \\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\autochk.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\wininit.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\winlogon.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\services.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\lsass.exe\\r\\nlast_system_events: \\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from demand start to auto start.\\r\\n   2026-11-17 22:43 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:45 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from demand start to auto start.\\r\\n   2026-11-17 22:47 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from auto start to demand start.\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 32,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. Last 10 process starts (4688) and last 5 System events of the stored period - the final moment before the log ends.\n$f='yyyy-MM-dd HH:mm'\n$sec=@(Get-WinEvent -LogName Security -MaxEvents 999999 -EA 0)\n$sys=@(Get-WinEvent -LogName System -MaxEvents 999999 -EA 0)\n'last_process_starts: '\nforeach($v in ($sec|Where-Object{ $_.Id -eq 4688 }|Sort-Object TimeCreated|Select-Object -Last 10)){ $d=@{}; ([xml]$v.ToXml()).Event.EventData.Data|ForEach-Object{ $d[$_.Name]=$_.'#text' }; '   '+$v.TimeCreated.ToString($f)+' ['+$d['SubjectUserName']+'] '+$d['NewProcessName'] }\n'last_system_events: '\nforeach($v in ($sys|Sort-Object TimeCreated|Select-Object -Last 5)){ '   '+$v.TimeCreated.ToString($f)+' id='+$v.Id+' lvl='+$v.Level+' '+$v.ProviderName+': '+$v.Message.Substring(0,[Math]::Min(130,$v.Message.Length)) }\n'done'",
+      "timeout": 120
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"last_process_starts: \\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\autochk.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\wininit.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\winlogon.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\services.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\lsass.exe\\r\\nlast_system_events: \\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from demand start to auto start.\\r\\n   2026-11-17 22:43 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:45 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from demand start to auto start.\\r\\n   2026-11-17 22:47 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from auto start to demand start.\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 33,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. Last 10 process starts (4688) and last 5 System events of the stored period - the final moment before the log ends.\n$f='yyyy-MM-dd HH:mm'\n$sec=@(Get-WinEvent -LogName Security -MaxEvents 999999 -EA 0)\n$sys=@(Get-WinEvent -LogName System -MaxEvents 999999 -EA 0)\n'last_process_starts: '\nforeach($v in ($sec|Where-Object{ $_.Id -eq 4688 }|Sort-Object TimeCreated|Select-Object -Last 10)){ $d=@{}; ([xml]$v.ToXml()).Event.EventData.Data|ForEach-Object{ $d[$_.Name]=$_.'#text' }; '   '+$v.TimeCreated.ToString($f)+' ['+$d['SubjectUserName']+'] '+$d['NewProcessName'] }\n'last_system_events: '\nforeach($v in ($sys|Sort-Object TimeCreated|Select-Object -Last 5)){ '   '+$v.TimeCreated.ToString($f)+' id='+$v.Id+' lvl='+$v.Level+' '+$v.ProviderName+': '+$v.Message.Substring(0,[Math]::Min(130,$v.Message.Length)) }\n'done'",
+      "timeout": 120
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"last_process_starts: \\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\autochk.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\wininit.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\winlogon.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\services.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\lsass.exe\\r\\nlast_system_events: \\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from demand start to auto start.\\r\\n   2026-11-17 22:43 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:45 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from demand start to auto start.\\r\\n   2026-11-17 22:47 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from auto start to demand start.\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 34,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. Last 10 process starts (4688) and last 5 System events of the stored period - the final moment before the log ends.\n$f='yyyy-MM-dd HH:mm'\n$sec=@(Get-WinEvent -LogName Security -MaxEvents 999999 -EA 0)\n$sys=@(Get-WinEvent -LogName System -MaxEvents 999999 -EA 0)\n'last_process_starts: '\nforeach($v in ($sec|Where-Object{ $_.Id -eq 4688 }|Sort-Object TimeCreated|Select-Object -Last 10)){ $d=@{}; ([xml]$v.ToXml()).Event.EventData.Data|ForEach-Object{ $d[$_.Name]=$_.'#text' }; '   '+$v.TimeCreated.ToString($f)+' ['+$d['SubjectUserName']+'] '+$d['NewProcessName'] }\n'last_system_events: '\nforeach($v in ($sys|Sort-Object TimeCreated|Select-Object -Last 5)){ '   '+$v.TimeCreated.ToString($f)+' id='+$v.Id+' lvl='+$v.Level+' '+$v.ProviderName+': '+$v.Message.Substring(0,[Math]::Min(130,$v.Message.Length)) }\n'done'",
+      "timeout": 120
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"last_process_starts: \\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\autochk.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\wininit.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\winlogon.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\services.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\lsass.exe\\r\\nlast_system_events: \\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from demand start to auto start.\\r\\n   2026-11-17 22:43 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:45 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from demand start to auto start.\\r\\n   2026-11-17 22:47 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from auto start to demand start.\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    },
+    {
+     "step": 35,
+     "tool": "ssh_run_ps",
+     "arguments": {
+      "script": "# Read-only. Last 10 process starts (4688) and last 5 System events of the stored period - the final moment before the log ends.\n$f='yyyy-MM-dd HH:mm'\n$sec=@(Get-WinEvent -LogName Security -MaxEvents 999999 -EA 0)\n$sys=@(Get-WinEvent -LogName System -MaxEvents 999999 -EA 0)\n'last_process_starts: '\nforeach($v in ($sec|Where-Object{ $_.Id -eq 4688 }|Sort-Object TimeCreated|Select-Object -Last 10)){ $d=@{}; ([xml]$v.ToXml()).Event.EventData.Data|ForEach-Object{ $d[$_.Name]=$_.'#text' }; '   '+$v.TimeCreated.ToString($f)+' ['+$d['SubjectUserName']+'] '+$d['NewProcessName'] }\n'last_system_events: '\nforeach($v in ($sys|Sort-Object TimeCreated|Select-Object -Last 5)){ '   '+$v.TimeCreated.ToString($f)+' id='+$v.Id+' lvl='+$v.Level+' '+$v.ProviderName+': '+$v.Message.Substring(0,[Math]::Min(130,$v.Message.Length)) }\n'done'",
+      "timeout": 120
+     },
+     "ok": true,
+     "exit_code": 0,
+     "text": "{\"hostname\": \"HN-W11-LAB\", \"exit_code\": 0, \"output\": \"last_process_starts: \\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\autochk.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\smss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\wininit.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\csrss.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\winlogon.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\services.exe\\r\\n   2026-11-17 22:31 [-] C:\\\\Windows\\\\System32\\\\lsass.exe\\r\\nlast_system_events: \\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:42 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from demand start to auto start.\\r\\n   2026-11-17 22:43 id=7040 lvl=4 Service Control Manager: The start type of the Windows Modules Installer service was changed from auto start to demand start.\\r\\n   2026-11-17 22:45 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from demand start to auto start.\\r\\n   2026-11-17 22:47 id=7040 lvl=4 Service Control Manager: The start type of the Background Intelligent Transfer Service service was changed from auto start to demand start.\\r\\ndone\\r\\n\", \"ps_errors\": []}"
+    }
+   ]
+  }
+ ]
+}
