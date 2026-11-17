@@ -21,14 +21,27 @@ error) the command is not run again, the model gets the earlier output and a
 note to look elsewhere, and the task goes on; any other executed call or a
 changed file lifts it. Ignored three times in a row, the model answers with
 what it has. A command whose result changes (the Plex run above) is never held.
+
+2026-11-18, proposed to John and not yet his decision (test stands 17.11, runs 7ce20c48, 96338956,
+77aba8ef, 47ee2d3a; PC run e6a993e3 of 11.11): ssh_run_ps of a PC chat went on 8 to 170 times in a row
+until the runs were cancelled — the rule saw only run_bash, and compared the call and its output byte by
+byte, while the script printed its clock (now=…), echoed a run label ('run=slow12') or a drifting
+counter (cpu_s, free_mb), or failed in the provider with the same error and no exit code (e6a993e3).
+ssh_run_ps is the same kind of command, «the same result» is the same up to numbers, in the call and in
+its output, and the same provider failure counts as the same error. A result whose words change is
+still never held.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 REPEAT_LIMITED_TOOLS = frozenset({"web_search", "web_fetch"})
+# A pointless repeat of these commands is turned elsewhere (_pointless_repeat): the local shell and the PC of a PC chat.
+COMMAND_TOOLS = frozenset({"run_bash", "ssh_run_ps"})
+_NUMBER = re.compile(r"\d+")
 # John 2026-11-12 (run 95fbb32d: one command 218 times in a row, the same output, nine minutes): a pointless
 # repeat is not a reason to stop the task — the command is no longer re-run and the model is told to look
 # elsewhere; only when that is ignored does it answer with what it has. Any other action lifts it.
@@ -72,8 +85,55 @@ def _call_key(tool_name: str, arguments: Any) -> str:
     return _digest({"tool": tool_name, "arguments": arguments})
 
 
+def _essence(value: Any) -> str:
+    """The same up to numbers: a printed clock, a run label or a drifting counter do not make a new call or result."""
+    return _NUMBER.sub("N", json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+
+
+def _repeat_key(tool_name: str, arguments: Any) -> str:
+    return _digest({"tool": tool_name, "arguments": _essence(arguments)})
+
+
+def _pc_output(text: str) -> str:
+    """What the PC printed, from the ssh_run_ps result: its output and PowerShell errors."""
+    try:                                         # one JSON line; a failure note or a kernel note may follow it
+        value = json.loads(text.split("\n", 1)[0]) if text.startswith("{") else None
+    except ValueError:
+        value = None
+    if not isinstance(value, dict) or not isinstance(value.get("output"), str):
+        return text
+    errors = value.get("ps_errors")
+    return value["output"] + ("\n" + "\n".join(map(str, errors)) if isinstance(errors, list) and errors else "")
+
+
 def _valid_digest(value: Any) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _executed_command(tool_name: str, output: Any) -> tuple[int | None, bool, str, str] | None:
+    """Exit code, failure, the output as compared (up to numbers) and as shown, of one executed command."""
+    if tool_name not in COMMAND_TOOLS or not isinstance(output, dict):
+        return None
+    exit_code = output.get("exit_code")
+    if type(exit_code) is not int:
+        # The tool failed before the command ran (run e6a993e3, 11.11: «Не удалось прочитать диагностику ПК»
+        # 176 times in a row): the same error again is a failed repeat too.
+        error, text = output.get("error"), output.get("text")
+        if output.get("ok") is False and isinstance(error, str) and error and isinstance(text, str) and text:
+            return None, True, _essence({"error": error, "text": text}), text
+        return None
+    if tool_name == "ssh_run_ps":
+        text = output.get("text")
+        if not isinstance(text, str):
+            return None
+        return exit_code, exit_code != 0 or output.get("ok") is False, _essence(text), _pc_output(text)
+    if isinstance(output.get("stdout"), str) and isinstance(output.get("stderr"), str):
+        compared = _essence(_normalized_result({"stdout": output["stdout"], "stderr": output["stderr"]}))
+        return (exit_code, exit_code != 0, compared,
+                output["stdout"] + ("\n" + output["stderr"] if output["stderr"] else ""))
+    if _valid_digest(output.get("output_sha256")):
+        return exit_code, exit_code != 0, output["output_sha256"], str(output.get("text") or "")
+    return None
 
 class CommandProgress:
     """Count canonical tool calls and preserve typed command observations."""
@@ -192,15 +252,15 @@ class CommandProgress:
     ) -> dict[str, Any] | None:
         """Web: warn on call three; refuse call five in a row or six overall. A command: see _pointless_repeat."""
         self._sync_epoch(epoch)
-        if tool_name == "run_bash":
-            return self._pointless_repeat(_call_key(tool_name, arguments))
+        if tool_name in COMMAND_TOOLS:
+            return self._pointless_repeat(_repeat_key(tool_name, arguments))
         if tool_name not in REPEAT_LIMITED_TOOLS:
             return None
         key = _call_key(tool_name, arguments)
         return self._count_repeat(tool_name, key)
 
     def _pointless_repeat(self, key: str) -> dict[str, Any] | None:
-        """The same command after POINTLESS_REPEATS identical results in a row is not run again.
+        """The same command after POINTLESS_REPEATS results in a row, the same up to numbers, is not run again.
 
         The task goes on: the model gets the earlier output and is told to look elsewhere. The streak ends
         with any other executed call, a changed result or changed files, so a command whose input was
@@ -214,7 +274,7 @@ class CommandProgress:
         count, shown = streak["count"], streak.get("tail") or "(пусто)"
         if streak["redirects"] > IGNORED_REDIRECTS:
             text = (
-                f"[ВОССТАНОВЛЕНИЕ ХОДА ЗАДАЧИ] Команда {count} раз подряд дала один и тот же результат, "
+                f"[ВОССТАНОВЛЕНИЕ ХОДА ЗАДАЧИ] Команда {count} раз подряд дала тот же по сути результат, "
                 f"{IGNORED_REDIRECTS} указания сменить способ не помогли. Инструменты на этот ход отключены. "
                 "Ответь пользователю как есть: что сделано и чем это подтверждено, что не получилось и на чём "
                 "именно ты остановилась, что предлагаешь дальше. Не называй сделанным то, чего результат не подтвердил."
@@ -222,8 +282,9 @@ class CommandProgress:
             status = "answer_only"
         else:
             text = (
-                f"[ВОССТАНОВЛЕНИЕ ХОДА ЗАДАЧИ] Эта команда уже {count} раз подряд дала один и тот же результат, "
-                "и между запусками ничего не менялось — снова она не запущена. Её вывод:\n"
+                f"[ВОССТАНОВЛЕНИЕ ХОДА ЗАДАЧИ] Эта команда уже {count} раз подряд дала тот же по сути результат "
+                "(разница только в числах — время, метки, счётчики), и между запусками ничего не менялось — "
+                "снова она не запущена. Её вывод:\n"
                 f"{shown}\n"
                 "Посмотри в другую сторону: прочитай файл или вывод целиком и сравни с ожидаемым, измени код, "
                 "данные или саму команду. После любого другого действия команда снова запустится."
@@ -236,25 +297,20 @@ class CommandProgress:
     def _track_streak(self, tool_name: str, key: str, output: dict[str, Any], execution_status: str) -> None:
         if not tool_name:
             return                                   # the per-step epoch sync, not a call
-        exit_code = output.get("exit_code") if isinstance(output, dict) else None
-        typed = (isinstance(output, dict) and isinstance(output.get("stdout"), str)
-                 and isinstance(output.get("stderr"), str))
-        if (tool_name != "run_bash" or execution_status not in {"ok", "error"} or type(exit_code) is not int
-                or not (typed or _valid_digest(output.get("output_sha256")))):
+        observed = _executed_command(tool_name, output) if execution_status in {"ok", "error"} else None
+        if observed is None:
             self._streak = {}                        # any other executed call is "looking elsewhere"
             return
-        shown = _normalized_result({"stdout": output["stdout"], "stderr": output["stderr"]}) if typed \
-            else output["output_sha256"]
-        result = _digest({"exit_code": exit_code, "output": shown})
+        exit_code, failed, compared, tail = observed
+        result = _digest({"exit_code": exit_code, "failed": failed, "output": compared})
         if self._streak.get("key") == key and self._streak.get("result") == result:
             self._streak["count"] += 1
             self._streak["redirects"] = 0
             return
-        tail = ((output.get("stdout") or "") + ("\n" + output["stderr"] if output.get("stderr") else "")
-                if typed else str(output.get("text") or "")).strip()
+        tail = tail.strip()[-600:]
         self._streak = {"key": key, "result": result, "count": 1, "redirects": 0,
-                        "limit": POINTLESS_REPEATS if exit_code == 0 else FAILED_REPEATS,
-                        "tail": (tail[-600:] if "exit=" in tail[-600:] else f"exit={exit_code}\n{tail[-600:]}").strip()}
+                        "limit": FAILED_REPEATS if failed else POINTLESS_REPEATS,
+                        "tail": (tail if exit_code is None or "exit=" in tail else f"exit={exit_code}\n{tail}").strip()}
 
     def _count_repeat(self, tool_name: str, key: str, *, file_read: bool = False) -> dict[str, Any] | None:
         """Shared bounded recovery for Web calls and proven stale file pages."""
@@ -346,7 +402,8 @@ class CommandProgress:
         result_hint = self._observe_command_result(
             tool_name, arguments, output, execution_status=execution_status, epoch=epoch, cwd=cwd,
         )
-        self._track_streak(tool_name, key, output, execution_status)
+        self._track_streak(tool_name, _repeat_key(tool_name, arguments) if tool_name in COMMAND_TOOLS else key,
+                           output, execution_status)
         return call_hint or result_hint
 
     def _observe_command_result(

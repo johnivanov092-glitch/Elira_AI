@@ -348,9 +348,71 @@ def test_a_command_whose_result_changes_is_never_held() -> None:
     # The Plex run 2026-10-12: one command line with a rewritten --input file — six different scripts.
     tracker = CommandProgress()
     plex = {"command": "python admin.py ssh --input plex_query.json --workspace ."}
-    assert [_ran(tracker, plex, f"sessions={number}") for number in range(12)] == [None] * 12
+    held = []
+    for number in range(12):
+        tracker.observe("write_file", {"path": "plex_query.json", "content": f'{{"query": {number}}}'},
+                        {"ok": True, "text": "written"}, epoch=number, cwd="D:/work")     # the input is rewritten
+        held.append(_ran(tracker, plex, f"sessions={number}", epoch=number))
+    assert held == [None] * 12
+    installer = {"command": "powershell -c \"(Get-Service DrWebSvc).Status\""}
+    states = ["Missing", "Installing", "StartPending", "Stopped", "Running", "Missing", "Installing", "Running"]
+    assert [_ran(tracker, installer, state) for state in states] == [None] * 8          # its words change
+
+
+def test_the_same_result_up_to_numbers_is_the_same_result() -> None:
+    # 2026-11-18, proposed to John: a clock, a run label or a drifting counter is not a new result.
+    tracker = CommandProgress()
     waiting = {"command": "ping -n 1 192.168.88.10"}
-    assert [_ran(tracker, waiting, f"time={number}ms") for number in range(12)] == [None] * 12
+    held = [_ran(tracker, waiting, f"Reply from 192.168.88.10: time={number}ms") for number in range(7)]
+    assert held[:5] == [None] * 5 and held[5]["status"] == "redirected" and "по сути" in held[5]["text"]
+    labelled = [{"command": f"python probe.py --label run={number}"} for number in range(6)]
+    tracker = CommandProgress()
+    held = [_ran(tracker, args, f"run={index}\nnow=2026-11-17T23:5{index}:00\nfree_mb=5327{index}")
+            for index, args in enumerate(labelled)]
+    assert held[:5] == [None] * 5 and held[5]["status"] == "redirected"
+
+
+def _pc(tracker: CommandProgress, script: str, output: str, *, ok: bool = True, exit_code: int = 0,
+        epoch: str = "0:0") -> dict | None:
+    """One executed ssh_run_ps call of a PC chat, shaped as the Helpnet provider returns it."""
+    args = {"script": script}
+    held = tracker.before_dispatch("ssh_run_ps", args, cwd="D:/pc", epoch=epoch)
+    if held is None:
+        text = json.dumps({"hostname": "PC-A", "exit_code": exit_code, "output": output, "ps_errors": []},
+                          ensure_ascii=False)
+        tracker.observe("ssh_run_ps", args, {"ok": ok, "text": text, "exit_code": exit_code, "touched_host": "PC-A"},
+                        execution_status="ok" if ok else "error", epoch=epoch, cwd="D:/pc")
+    return held
+
+
+def test_a_pc_command_repeated_with_the_same_result_is_turned_elsewhere() -> None:
+    tracker = CommandProgress()
+    script = "'now='+(Get-Date).ToString('s'); Get-WinEvent -FilterHashtable @{LogName='System';Id=41} -MaxEvents 5"
+    assert [_pc(tracker, script, f"now=2026-11-17T23:5{n}:00\r\nno events\r\n") for n in range(5)] == [None] * 5
+    held = _pc(tracker, script, "now=2026-11-17T23:59:00\r\nno events\r\n")
+    assert held["status"] == "redirected" and held["reason"] == "repeated_command_result"
+    assert "no events" in held["text"] and "другую сторону" in held["text"] and '"hostname"' not in held["text"]
+    tracker.observe("todo_update", {"updates": []}, {"ok": True, "text": "checklist"})          # another step
+    assert _pc(tracker, script, "now=2026-11-17T23:59:30\r\nno events\r\n") is None             # runs again
+    assert _pc(tracker, script, "now=2026-11-18T00:00:00\r\nno events\r\n", epoch="1:0") is None  # a new state
+
+
+def test_different_pc_scripts_or_changed_pc_output_are_never_held() -> None:
+    tracker = CommandProgress()
+    scripts = ["Get-Service WinDefend", "Get-MpComputerStatus", "Get-ScheduledTask", "Get-CimInstance Win32_Service",
+               "Get-NetTCPConnection -State Listen", "Get-ChildItem $env:TEMP", "Get-Process", "Get-HotFix"]
+    assert [_pc(tracker, script, "done\r\n") for script in scripts] == [None] * 8                # other scripts
+    poll = "(Get-Service DrWebSvc -EA 0).Status"
+    states = ["", "StartPending", "Running", "Stopped", "Running", "StartPending", "Running"]
+    assert [_pc(tracker, poll, state) for state in states] == [None] * 7                         # words change
+
+
+def test_a_failing_pc_command_is_held_after_three() -> None:
+    tracker = CommandProgress()
+    script = "schtasks /query /tn \\Helpnet\\Probe"
+    failing = [_pc(tracker, script, "ERROR: The system cannot find the file specified.", ok=False, exit_code=1)
+               for _ in range(4)]
+    assert failing[:3] == [None] * 3 and failing[3]["status"] == "redirected" and "exit=1" in failing[3]["text"]
 
 
 def test_the_same_error_three_times_in_a_row_is_enough() -> None:
@@ -361,3 +423,62 @@ def test_the_same_error_three_times_in_a_row_is_enough() -> None:
     assert held["status"] == "redirected" and "exit=1" in held["text"]
     assert _ran(tracker, {"command": "type summary.py"}, "def run(): ...") is None            # another step
     assert _ran(tracker, failing, "", exit_code=1) is None                                    # may be needed again
+
+
+PC_RUNS = {run["run_id"][:8]: run for run in json.loads(
+    (Path(__file__).parent / "fixtures" / "pc_command_repeats_20261117.json").read_text(encoding="utf-8"))["runs"]}
+
+
+def _replay(run: dict) -> list[tuple[int, str]]:
+    """The journaled calls of a PC chat, fed in order; a held call is not run, the next journaled call comes anyway."""
+    tracker = CommandProgress()
+    held = []
+    for call in run["calls"]:
+        recovery = tracker.before_dispatch(call["tool"], call["arguments"], cwd="D:/pc", epoch="0:0")
+        if recovery is not None:
+            held.append((call["step"], recovery["status"]))
+            if recovery["status"] == "answer_only":
+                break                                    # the next turn has no tools: the model answers
+            continue
+        output = {"ok": call["ok"], "text": call["text"]}
+        if call["exit_code"] is not None:
+            output["exit_code"] = call["exit_code"]
+        tracker.observe(call["tool"], call["arguments"], output, execution_status="ok" if call["ok"] else "error",
+                        epoch="0:0", cwd="D:/pc")
+    return held
+
+
+@pytest.mark.parametrize("run_id, held", [
+    # «Майнер вернулся»: one script 18 times, only now=<clock> differs; the kernel note of step 25 starts it anew.
+    ("7ce20c48", [(31, "redirected"), (32, "redirected"), (33, "redirected"), (34, "answer_only")]),
+    # «Тормозит»: one script with the label 'run=slowNN', 64 times; the output echoes the label, cpu_s drifts.
+    ("96338956", [(16, "redirected"), (17, "redirected"), (18, "redirected"), (19, "answer_only")]),
+    # «Антивирус не ставится»: «final summary v2…v9», free_mb drifts; v8 changes a line and runs, so does v9.
+    ("77aba8ef", [(41, "redirected")]),
+    # «Синий экран»: one script, the very same output eight times.
+    ("47ee2d3a", [(33, "redirected"), (34, "redirected"), (35, "redirected")]),
+])
+def test_pc_chat_loops_of_17_11_are_turned_elsewhere(run_id, held) -> None:
+    # Test stands 17.11.2026 (bypass): ssh_run_ps went on until the runs were cancelled — the rule saw only run_bash
+    # and compared outputs byte by byte. The same script with the same output up to numbers is held after five.
+    assert _replay(PC_RUNS[run_id]) == held
+
+
+def test_the_same_provider_failure_is_held_after_three() -> None:
+    # Run e6a993e3, 11.11.2026: «Не удалось прочитать диагностику ПК» 176 times in a row — the script never reached
+    # the PC, so there was no exit code to compare. The same error three times in a row is enough here too.
+    tracker = CommandProgress()
+    args = {"script": "schtasks /query /tn \\Helpnet-Maintenance /v /fo list"}
+    failure = {"ok": False, "error": "provider_exception", "text": "ERROR: Не удалось прочитать диагностику ПК."}
+    held = []
+    for _ in range(4):
+        held.append(tracker.before_dispatch("ssh_run_ps", args, cwd="D:/pc", epoch="0:0"))
+        if held[-1] is None:
+            tracker.observe("ssh_run_ps", args, dict(failure), execution_status="error", epoch="0:0", cwd="D:/pc")
+    assert held[:3] == [None] * 3 and held[3]["status"] == "redirected"
+    assert "Не удалось прочитать диагностику ПК" in held[3]["text"] and "exit=None" not in held[3]["text"]
+    refused = {"ok": False, "error": "helpnet_scope", "text": "SSH-цель и учётные данные определяются сервером."}
+    tracker = CommandProgress()
+    for _ in range(6):                                                   # a rejected call is not a command run
+        assert tracker.before_dispatch("ssh_run_ps", args, cwd="D:/pc") is None
+        tracker.observe("ssh_run_ps", args, dict(refused), execution_status="rejected", cwd="D:/pc")
