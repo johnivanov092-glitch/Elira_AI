@@ -246,6 +246,11 @@ def execute(action: str, args, operation: Callable[[], dict]) -> dict:
             budget += " Отвечай по прочитанному."
         elif not searches_left:
             budget += " Новый поиск не пройдёт: читай найденное."
+        if mode == "quick" and action == "search" and not state["fetches"]:
+            # John 2026-11-28: in 21 of 40 quick runs since 12.10 the answer rested on one page — the single
+            # reading round went to one URL (run f78c1c79: its two primary sources were refused after it).
+            budget += (" Чтение одно — до 3 страниц одним вызовом, второго не будет: открой сразу 2–3 разных "
+                       "источника; одной страницы хватает, только если вопрос о ней самой.")
         direct_left = max(0, _REFERENCE_READS - len(state.get("reference_urls", [])))
         if not reads_left and direct_left:
             budget += (f" Реестр пакетов или официальную документацию ещё можно открыть по прямому адресу: "

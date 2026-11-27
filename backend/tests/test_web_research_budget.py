@@ -26,11 +26,39 @@ def test_quick_has_one_single_language_search_and_then_closes_search(queries):
     assert first["sources"] == [{"url": "https://a"}] and first["text"].startswith("found")
     # The model sees the budget left instead of spending a call on a refusal (SWE run c6166f63).
     assert first["text"].endswith("поисков осталось 0, чтений 1, поисков фразы по прочитанному 2. "
-                                  "Новый поиск не пройдёт: читай найденное.")
+                                  "Новый поиск не пройдёт: читай найденное. "
+                                  "Чтение одно — до 3 страниц одним вызовом, второго не будет: открой сразу 2–3 "
+                                  "разных источника; одной страницы хватает, только если вопрос о ней самой.")
     assert first["web_research"]["search_rounds"] == 1
     assert "language_correction_available" not in first["web_research"]
     second = research.execute("search", args(queries=["Another query"]), operation)
     assert second["error"] == "web_round_budget" and operation.call_count == 1
+
+
+_ONE_READ = "Чтение одно — до 3 страниц одним вызовом"
+
+
+def test_one_read_notice_only_after_the_quick_search_before_any_reading():
+    # John 2026-11-28: the single quick reading round went to one page in 21 of 40 runs (f78c1c79).
+    found = Mock(return_value={"ok": True, "text": "found", "sources": [{"url": "https://a"}]})
+    assert _ONE_READ in research.execute("search", args(mode="quick"), found)["text"]
+    read = research.execute("fetch", args(urls=["S1"]), lambda: {
+        "ok": True, "text": "read", "pages": [{"url": "https://a", "ok": True}]})
+    assert read["ok"] and _ONE_READ not in read["text"]
+
+
+def test_one_read_notice_is_not_given_in_deep():
+    found = Mock(return_value={"ok": True, "text": "found", "sources": [{"url": "https://a"}]})
+    result = research.execute("search", args(mode="deep"), found)
+    assert result["ok"] and _ONE_READ not in result["text"]
+
+
+def test_quick_search_after_the_round_was_spent_has_no_one_read_notice():
+    research.execute("fetch", args(mode="quick", urls=["https://x"]), lambda: {
+        "ok": True, "text": "read", "pages": [{"url": "https://x", "ok": True}]})
+    found = Mock(return_value={"ok": True, "text": "found", "sources": [{"url": "https://a"}]})
+    result = research.execute("search", args(), found)
+    assert result["ok"] and _ONE_READ not in result["text"]
 
 
 def test_quick_mode_cannot_be_promoted_by_later_search_or_fetch():
