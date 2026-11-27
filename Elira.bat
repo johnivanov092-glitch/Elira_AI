@@ -60,5 +60,8 @@ if not exist "%REPO_ROOT%\frontend\node_modules\.bin\vite.cmd" (
 )
 
 rem Embed the Git frontend on the original desktop origin. Cargo reuses unchanged inputs.
-cargo run --locked --manifest-path "%REPO_ROOT%\src-tauri\Cargo.toml" --features tauri/custom-protocol
+if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=%REPO_ROOT%\src-tauri\target"
+cargo build --locked --manifest-path "%REPO_ROOT%\src-tauri\Cargo.toml" --features tauri/custom-protocol
+if errorlevel 1 exit /b %ERRORLEVEL%
+"%BACKEND_PY%" -I -B "%REPO_ROOT%\scripts\activate_elira.py" --start --target "%ELIRA_START_WINDOW%"
 exit /b %ERRORLEVEL%

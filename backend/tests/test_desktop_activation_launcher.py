@@ -67,6 +67,30 @@ def test_no_receiver_allows_cold_start(desktop, monkeypatch):
         activation.activate(exe, data, '../outside')
 
 
+@pytest.mark.parametrize('window', ['main', 'helpnet'])
+def test_start_launches_built_desktop_without_waiting(desktop, monkeypatch, window):
+    exe, data = desktop
+    monkeypatch.setenv('CARGO_TARGET_DIR', str(exe.parents[1]))
+    monkeypatch.setenv('ELIRA_DATA_DIR', str(data))
+    monkeypatch.setattr(activation.sys, 'argv', ['activate_elira.py', '--start', '--target', window])
+    launches = []
+
+    def launch(args, *, cwd, env, stdin, stdout, stderr, creationflags):
+        assert args == [str(exe)]
+        assert cwd == Path(activation.__file__).resolve().parents[1]
+        assert env['ELIRA_START_WINDOW'] == window
+        assert stdin == activation.subprocess.DEVNULL
+        assert Path(stdout.name) == data / 'desktop.log'
+        assert stderr == activation.subprocess.STDOUT
+        expected_flags = activation.subprocess.CREATE_NO_WINDOW if activation.os.name == 'nt' else 0
+        assert creationflags == expected_flags
+        launches.append(args)
+
+    monkeypatch.setattr(activation.subprocess, 'Popen', launch)
+    assert activation.main() == 0
+    assert len(launches) == 1
+
+
 def test_linked_activation_path_is_rejected(tmp_path):
     target = tmp_path / 'target'
     target.mkdir()

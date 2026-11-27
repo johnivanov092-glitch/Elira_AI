@@ -1,4 +1,4 @@
-"""Restore the desktop running from this Git checkout. Exit 3 when it is closed."""
+"""Restore the desktop in this checkout, or launch the built app without a console."""
 from __future__ import annotations
 
 import argparse
@@ -122,16 +122,30 @@ def activate(executable: Path, data: Path, target: str) -> bool:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--target', choices=('main', 'helpnet'), default='main')
+    parser.add_argument('--start', action='store_true', help='Launch the built desktop after a cold build')
     args = parser.parse_args()
     try:
         checkout = Path(__file__).resolve().parents[1]
         target_dir = Path(os.environ.get('CARGO_TARGET_DIR') or checkout / 'src-tauri/target').absolute()
         executable = target_dir / 'debug/elira-desktop.exe'
         data = Path(os.environ.get('ELIRA_DATA_DIR') or checkout / 'data').absolute()
+        if args.start:
+            plain(executable)
+            log_path = data / 'desktop.log'
+            plain(log_path)
+            data.mkdir(parents=True, exist_ok=True)
+            with log_path.open('ab') as log:
+                subprocess.Popen(
+                    [str(executable)], cwd=checkout,
+                    env={**os.environ, 'ELIRA_START_WINDOW': args.target},
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+                )
+            return 0
         if not activate(executable, data, args.target):
             return NO_RECEIVER
     except (ActivationError, OSError, subprocess.TimeoutExpired) as error:
-        print(f'Elira activation: {error}', file=sys.stderr)
+        print(f'Elira launcher: {error}', file=sys.stderr)
         return 1
     print('Elira window restored.')
     return 0
