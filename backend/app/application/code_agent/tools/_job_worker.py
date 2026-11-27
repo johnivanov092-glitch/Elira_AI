@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 
-def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_json(path: Path, payload: dict[str, Any], *, durable: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
         prefix=f".{path.name}.",
@@ -21,10 +21,11 @@ def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     temp_path = Path(temp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            json.dump(payload, handle, ensure_ascii=False, indent=2 if durable else None, sort_keys=True)
             handle.write("\n")
             handle.flush()
-            os.fsync(handle.fileno())
+            if durable:
+                os.fsync(handle.fileno())
         os.replace(temp_path, path)
     finally:
         temp_path.unlink(missing_ok=True)
@@ -58,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         cwd = str(spec["cwd"])
         launch_path = Path(str(spec["launch_path"]))
         result_path = Path(str(spec["result_path"]))
+        log_path = Path(spec["log_path"]) if spec.get("log_path") else None
     except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
         print(f"ERROR: invalid durable job spec: {exc}", flush=True)
         return 2
@@ -69,6 +71,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.path.insert(0, str(backend_root))
     try:
         from app.application.code_agent.tools._background_jobs import process_identity
+        from app.application.code_agent.tools._process_activity import activity_baseline, wait_with_tree_activity
+        from app.application.code_agent.tools._test_process_exit import TestExitObserver
+        from app.application.code_agent.tools._test_receipt import (
+            may_run_tests, read_test_progress, runner_env, test_events_path,
+        )
 
         identity = process_identity(os.getpid())
         if identity is None:
@@ -94,18 +101,42 @@ def main(argv: list[str] | None = None) -> int:
 
     exit_code: int | None = None
     error: str | None = None
+    test_outcome: dict[str, Any] = {}
+    events_path = test_events_path(result_path)
+    observer = TestExitObserver(events_path) if may_run_tests(command, Path(cwd)) else None
     try:
+        if observer is not None:
+            observer.start()
+        baseline = activity_baseline(log_path)
         child = subprocess.Popen(
             command_argv if command_argv is not None else command,
             shell=command_argv is None,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env=runner_env(os.environ, events_path) if observer is not None else None,
         )
-        exit_code = int(child.wait())
+        try:
+            shell_code = wait_with_tree_activity(
+                child, result_path, job_id, log_path, baseline,
+                lambda path, data: _atomic_json(path, data, durable=False),
+            )
+        except Exception:  # noqa: BLE001 - observation cannot change command execution
+            shell_code = child.wait()
+        test_outcome = observer.finish(shell_code) if observer is not None else {}
+        exit_code = test_outcome.get("exit_code", shell_code)
+        if test_outcome and test_outcome["test_exit_code"] is None:
+            error = "Test process registered, but its exit code could not be verified."
+        progress = read_test_progress(events_path) if observer is not None else {}
+        if progress:
+            test_outcome["test_progress"] = progress
     except Exception as exc:  # noqa: BLE001 - the sidecar must survive launch failures
         error = f"job launch failed: {type(exc).__name__}: {exc}"
         print(f"ERROR: {error}", flush=True)
         exit_code = 127
+    finally:
+        if observer is not None:
+            observer.close()
 
     status = "completed" if exit_code == 0 else "failed"
     _atomic_json(
@@ -117,9 +148,10 @@ def main(argv: list[str] | None = None) -> int:
             "exit_code": exit_code,
             "finished_at": time.time(),
             "error": error,
+            **test_outcome,
         },
     )
-    return exit_code if 0 <= exit_code <= 255 else 1
+    return exit_code if exit_code is not None and 0 <= exit_code <= 255 else 1
 
 
 if __name__ == "__main__":

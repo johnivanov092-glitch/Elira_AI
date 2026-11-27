@@ -83,7 +83,7 @@ fn configure_helpnet_taskbar(window: &tauri::WebviewWindow) -> Result<(), String
     if !icon.is_file() { return Err("Helpnet taskbar icon resource is missing".into()); }
     let app_id = format!("{}.Helpnet", window.app_handle().config().identifier);
     let resource = format!("{},0", icon.display());
-    let launcher = activation::registered_path("Platform")?.join("Elira.bat");
+    let launcher = root.join("Elira.bat");
     activation::plain_path(&launcher)?;
     if !launcher.is_file() { return Err("Canonical Elira launcher is unavailable".into()); }
     let command_interpreter = std::env::var_os("ComSpec").map(std::path::PathBuf::from)
@@ -112,32 +112,15 @@ fn configure_helpnet_taskbar(window: &tauri::WebviewWindow) -> Result<(), String
 #[cfg(not(target_os = "windows"))]
 fn configure_helpnet_taskbar(_window: &tauri::WebviewWindow) -> Result<(), String> { Ok(()) }
 
-fn foundation_managed() -> bool {
-    std::env::var("ELIRA_FOUNDATION_MANAGED").as_deref() == Ok("1")
-}
-
-fn foundation_command(operation: &str) -> Result<serde_json::Value, String> {
-    let python = std::env::var_os("ELIRA_FOUNDATION_PYTHON")
-        .ok_or("Foundation Python path is missing")?;
-    let client = std::env::var_os("ELIRA_FOUNDATION_CLIENT")
-        .ok_or("Foundation client path is missing")?;
-    let service = std::env::var("ELIRA_FOUNDATION_SERVICE")
-        .unwrap_or_else(|_| "EliraFoundation".to_string());
-    let mut command = Command::new(python);
-    command.args(["-I", "-S", "-B"]).arg(client)
-        .args(["--service", &service, operation, "--wait", "--timeout", "60"])
-        .stdin(Stdio::null());
+fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    let output = command.output().map_err(|e| format!("Foundation client failed: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("Foundation: {} {}", String::from_utf8_lossy(&output.stdout),
-                           String::from_utf8_lossy(&output.stderr)));
-    }
-    serde_json::from_slice(&output.stdout).map_err(|e| format!("Invalid Foundation response: {e}"))
+    command
 }
 
 /// Walk up from current working directory (and exe dir as fallback)
@@ -175,17 +158,19 @@ fn walk_up_for_backend(start: &std::path::PathBuf) -> Option<std::path::PathBuf>
 
 /// Keep WebView2's browser profile with Elira's runtime data instead of filling
 /// the Windows system drive. An explicit WebView2 override still wins.
+fn runtime_data_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("ELIRA_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| find_project_root().map(|root| root.join("data")))
+}
+
 fn configure_webview_data_dir() {
     if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some() {
         return;
     }
 
-    let data_dir = std::env::var_os("ELIRA_DATA_DIR")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| find_project_root().map(|root| root.join("data")));
-
-    if let Some(data_dir) = data_dir {
+    if let Some(data_dir) = runtime_data_dir() {
         let webview_dir = data_dir.join("webview2");
         if std::fs::create_dir_all(&webview_dir).is_ok() {
             std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", webview_dir);
@@ -198,10 +183,6 @@ fn start_backend(
     _app: tauri::AppHandle,
     state: tauri::State<BackendState>,
 ) -> Result<String, String> {
-    if foundation_managed() {
-        foundation_command("open")?;
-        return Ok("Application is managed by EliraFoundation".to_string());
-    }
     let mut guard = state.child.lock().map_err(|e| e.to_string())?;
     if let Some(child) = guard.as_ref() {
         return Ok(format!("Backend already running with pid {}", child.id()));
@@ -229,43 +210,48 @@ fn start_backend(
         }
     }
 
-    let mut cmd = if let Some(python) = chosen_python {
-        Command::new(python)
-    } else {
-        Command::new("python")
-    };
-
-    let child = cmd
+    let python = chosen_python.ok_or("Git backend virtualenv is missing")?;
+    let log = std::fs::OpenOptions::new().create(true).append(true)
+        .open(backend_dir.join("backend.log")).map_err(|error| error.to_string())?;
+    let stderr = log.try_clone().map_err(|error| error.to_string())?;
+    let child = background_command(python)
         .current_dir(&backend_dir)
-        .arg("-m")
-        .arg("uvicorn")
-        .arg("app.main:app")
-        .arg("--host")
-        .arg("0.0.0.0")
-        .arg("--port")
-        .arg("8000")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .args(["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"])
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(stderr))
         .spawn()
-        .map_err(|e| format!("Failed to start backend: {e}"))?;
+        .map_err(|error| format!("Failed to start backend: {error}"))?;
 
     let pid = child.id();
     *guard = Some(child);
     Ok(format!("Backend started with pid {}", pid))
 }
 
+fn stop_owned_backend(child: &mut Child) -> Result<(), String> {
+    if child.try_wait().map_err(|error| error.to_string())?.is_none() {
+        // Windows venv python.exe can delegate to a child interpreter.
+        #[cfg(target_os = "windows")]
+        {
+            let status = background_command("taskkill.exe")
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
+                .stdout(Stdio::null()).stderr(Stdio::null()).status();
+            if !status.is_ok_and(|value| value.success())
+                && child.try_wait().map_err(|error| error.to_string())?.is_none() {
+                return Err("Could not stop the owned backend process tree".into());
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        child.kill().map_err(|error| error.to_string())?;
+    }
+    child.wait().map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 #[tauri::command]
 fn stop_backend(state: tauri::State<BackendState>) -> Result<String, String> {
-    if foundation_managed() {
-        return Err("Close the application window to stop the Foundation-managed application".to_string());
-    }
     let mut guard = state.child.lock().map_err(|e| e.to_string())?;
     if let Some(mut child) = guard.take() {
-        child
-            .kill()
-            .map_err(|e| format!("Failed to stop backend: {e}"))?;
-        // Wait for the process to fully exit to avoid zombies
-        let _ = child.wait();
+        stop_owned_backend(&mut child)?;
         return Ok("Backend stopped".to_string());
     }
     Ok("Backend is not running".to_string())
@@ -273,12 +259,6 @@ fn stop_backend(state: tauri::State<BackendState>) -> Result<String, String> {
 
 #[tauri::command]
 fn backend_status(state: tauri::State<BackendState>) -> Result<serde_json::Value, String> {
-    if foundation_managed() {
-        let status = foundation_command("status")?;
-        return Ok(serde_json::json!({
-            "running": status["running"], "pid": status["backend_pid"], "mode": "foundation-managed"
-        }));
-    }
     let mut guard = state.child.lock().map_err(|e| e.to_string())?;
     let mut running = false;
     let mut pid = None;
@@ -510,6 +490,11 @@ fn main() {
             if let Err(error) = companion::setup(app) {
                 eprintln!("[Elira] Companion window is not available: {error}");
             }
+            if std::env::var("ELIRA_START_WINDOW").as_deref() == Ok("helpnet") {
+                if let Err(error) = show_helpnet_window(app.handle()) {
+                    eprintln!("[Elira] Could not open Helpnet: {error}");
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -534,30 +519,18 @@ fn main() {
                 }
                 return;
             }
-            if foundation_managed() {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    // Foundation drains work and closes its owned UI/backend.
-                    // A user closing the window is distinct from a crashed UI.
-                    api.prevent_close();
-                    std::thread::spawn(|| {
-                        if let Err(error) = foundation_command("close") {
-                            eprintln!("[Elira] {error}");
-                        }
-                    });
-                }
-                return;
-            }
             // Graceful shutdown: останавливаем backend при закрытии окна
             if let tauri::WindowEvent::Destroyed = event {
                 let state: tauri::State<BackendState> = window.state();
                 if let Ok(mut guard) = state.child.lock() {
                     if let Some(mut child) = guard.take() {
                         eprintln!("[Elira] Stopping backend (pid {})...", child.id());
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        eprintln!("[Elira] Backend stopped.");
+                        if let Err(error) = stop_owned_backend(&mut child) {
+                            eprintln!("[Elira] {error}");
+                        }
                     }
                 };
+                window.app_handle().exit(0);
             }
         })
         .run(tauri::generate_context!())

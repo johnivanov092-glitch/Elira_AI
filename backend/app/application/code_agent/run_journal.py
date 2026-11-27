@@ -679,7 +679,8 @@ class RunJournal:
             self._state["web_source_correction_sent"] = True
         if event_type == "answer_format_correction" and event.get("contract") == "device_action":
             self._state["device_action_correction_sent"] = True
-        if event_type == "tool_call" and isinstance(event.get("tool"), str):
+        if (event_type == "tool_call" and isinstance(event.get("tool"), str)
+                and event.get("execution_status") != "running"):
             # Which tools this run has called survives a pause: the in-memory evidence starts empty on Resume.
             called = self._state.setdefault("called_tools", [])
             if event["tool"][:80] not in called and len(called) < 64:

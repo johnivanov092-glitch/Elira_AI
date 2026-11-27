@@ -4,8 +4,7 @@
   "version": "0.2.0",
   "identifier": "com.elira.ai",
   "build": {
-    "beforeDevCommand": "npm --prefix frontend run dev",
-    "beforeBuildCommand": "npm --prefix frontend run build",
+    "beforeDevCommand": "npm --prefix frontend run dev -- --host 127.0.0.1 --strictPort",
     "devUrl": "http://127.0.0.1:5173",
     "frontendDist": "../frontend/dist"
   },

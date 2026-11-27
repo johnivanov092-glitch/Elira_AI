@@ -17,7 +17,6 @@ from app.application.code_agent import tools
 from app.application.code_agent.tools import _run
 from app.application.event_bus import runtime as event_bus
 from app.application.workflows import db_path as workflow_db_path, store
-from app.core import release_runtime
 
 
 @pytest.fixture(autouse=True)
@@ -40,6 +39,64 @@ def response(text="", calls=()):
 
 def call(name, **arguments):
     return {"function": {"name": name, "arguments": arguments}}
+
+
+@pytest.mark.parametrize("provider,repeat", [("ssh_run", True), ("ssh_run_ps", False), ("lab__wait", False)])
+def test_long_provider_returns_control_and_preserves_its_original_receipt(tmp_path, monkeypatch, provider, repeat):
+    from app.application.agent_kernel.runtime_context import provider_stage
+    from app.application.code_agent import tool_execution
+
+    release = threading.Event()
+    dispatches = []
+    (tmp_path / "reason.txt").write_text("waiting for stage 2", encoding="utf-8")
+    monkeypatch.setattr(tool_execution, "PROVIDER_REVIEW_SECONDS", 0.04)
+    monkeypatch.setattr(tool_execution, "_LLM_HEARTBEAT_EVERY", 0.03)
+    real_dispatch = agent_loop.ToolRegistry.dispatch_raw
+
+    def dispatch(registry, name, args):
+        if name != provider:
+            return real_dispatch(registry, name, args)
+        dispatches.append(dict(args))
+        provider_stage("fixture waiting for stage 2")
+        assert release.wait(12)
+        return {"ok": False, "text": "provider-final-17", "exit_code": 17}
+
+    monkeypatch.setattr(agent_loop.ToolRegistry, "dispatch_raw", dispatch)
+    command = call(provider, **({"host": "fixture", "command": "example"} if provider == "ssh_run"
+                               else {"script": "fixture"} if provider == "ssh_run_ps" else {}))
+    replies = 0
+
+    def chat(**kwargs):
+        nonlocal replies
+        replies += 1
+        messages = str(kwargs["messages"])
+        if replies == 1:
+            return response(calls=[command])
+        if replies == 2:
+            assert "fixture waiting for stage 2" in messages and "provider-final-17" not in messages
+            assert any(s["function"]["name"] == "observe_tool_call" for s in kwargs["tools"])
+            return response(calls=[call("read_file", path="reason.txt")])
+        if replies == 3:
+            assert "waiting for stage 2" in messages
+            release.set()
+            if provider == "lab__wait":
+                return response("Преждевременный ответ.")
+            return response(calls=[command if repeat else call("observe_tool_call")])
+        assert replies == 4 and "provider-final-17" in messages
+        return response("Провайдер завершился с кодом 17.")
+
+    try:
+        events = list(agent_loop.stream_code_agent(
+            user_message="Выполни проверку.", project_root=tmp_path, chat_fn=chat,
+            base_tools=["read_file"], auto_remember=False, permission_mode="bypass",
+        ))
+    finally:
+        release.set()
+    receipts = [e for e in events if e["type"] == "tool_call"]
+    assert len(dispatches) == 1
+    assert [(e["tool"], e.get("status"), e.get("exit_code")) for e in receipts] == [
+        (provider, "running", None), ("read_file", None, None), (provider, None, 17)]
+    assert receipts[-1]["ok"] is False and events[-1]["stop_reason"] == "answer"
 
 
 # Fresh reads do not consume a repeat budget. Proven stale pages recover
@@ -424,23 +481,9 @@ def test_stream_and_sync_facades_preserve_results_order_and_dispatch(tmp_path, m
     assert [item[2] for item in streamed["tools"]] == [True, False]
 
 
-def test_duplicate_registration_preserves_public_run_owner_and_drain_accounting(tmp_path, monkeypatch):
+def test_duplicate_registration_preserves_public_run_owner(tmp_path):
     run_id = "contracts-duplicate"
-    transitions = []
-    original_begin = release_runtime.begin_agent_run
-    original_end = release_runtime.end_agent_run
-
-    def begin(value):
-        transitions.append(("begin", value))
-        original_begin(value)
-
-    def end(value):
-        transitions.append(("end", value))
-        original_end(value)
-
-    monkeypatch.setattr(release_runtime, "begin_agent_run", begin)
-    monkeypatch.setattr(release_runtime, "end_agent_run", end)
-    before = release_runtime.health_fields()["active_agent_runs"]
+    before = len(run_control._CANCEL_REGISTRY)
     stream = agent_loop.stream_code_agent(
         user_message="Привет", project_root=tmp_path, run_id=run_id,
         chat_fn=lambda **kwargs: response("Привет"), auto_remember=False,
@@ -449,18 +492,16 @@ def test_duplicate_registration_preserves_public_run_owner_and_drain_accounting(
         assert next(stream)["type"] == "run_started"
         owner = run_control._CANCEL_REGISTRY[run_id]
         handle = run_control._cancel_handle_for(owner)
-        assert release_runtime.health_fields()["active_agent_runs"] == before + 1
+        assert len(run_control._CANCEL_REGISTRY) == before + 1
         with pytest.raises(RuntimeError, match="run is already active"):
             run_control._register_run(run_id)
         assert run_control._CANCEL_REGISTRY[run_id] is owner
         assert run_control._cancel_handle_for(owner) is handle
         assert not owner.is_set() and not handle.is_closed
-        assert transitions == [("begin", run_id)]
     finally:
         agent_loop.request_cancel(run_id)
         stream.close()
-    assert transitions == [("begin", run_id), ("end", run_id)]
-    assert release_runtime.health_fields()["active_agent_runs"] == before
+    assert len(run_control._CANCEL_REGISTRY) == before
 
 
 @pytest.mark.parametrize("transport_failure", [False, True])
@@ -536,7 +577,7 @@ def test_consumer_close_releases_retained_core_provider_and_run_ownership(tmp_pa
 
     monkeypatch.setattr(agent_loop, "_stream_code_agent_core", retain_core)
     monkeypatch.setattr(model_turn, "_LLM_HEARTBEAT_EVERY", 0.01)
-    before = release_runtime.health_fields()["active_agent_runs"]
+    before = len(run_control._CANCEL_REGISTRY)
     raw = agent_loop.stream_code_agent(
         user_message="Привет", project_root=tmp_path, run_id=run_id,
         chat_fn=lambda **kwargs: pytest.fail("unexpected non-stream model call"),
@@ -554,7 +595,7 @@ def test_consumer_close_releases_retained_core_provider_and_run_ownership(tmp_pa
         assert closed.wait(0.5), "consumer close kept upstream alive"
         assert worker_finished.wait(0.5)
         assert run_id not in run_control._CANCEL_REGISTRY
-        assert release_runtime.health_fields()["active_agent_runs"] == before
+        assert len(run_control._CANCEL_REGISTRY) == before
         assert RunJournal.load(run_id).state["status"] == "interrupted"
         resumed = list(agent_loop.stream_code_agent(**build_continuation_kwargs(
             run_id, chat_fn=lambda **kwargs: response("Возобновлено"),
@@ -613,7 +654,7 @@ def test_structured_delivery_close_releases_retained_public_and_core_iterators(t
     monkeypatch.setattr(agent_loop, "_stream_code_agent_core", retain_core)
     monkeypatch.setattr(agent_loop, "_kernel_exec", unexpected_dispatch)
     monkeypatch.setattr(model_turn, "_LLM_HEARTBEAT_EVERY", 0.01)
-    before = release_runtime.health_fields()["active_agent_runs"]
+    before = len(run_control._CANCEL_REGISTRY)
     raw = delivery_session.stream_delivery_session(
         user_message=prompt, project_root=tmp_path, run_id=run_id,
         chat_fn=lambda **kwargs: pytest.fail("unexpected non-stream model call"),
@@ -634,7 +675,7 @@ def test_structured_delivery_close_releases_retained_public_and_core_iterators(t
         assert closed.wait(0.5), "structured delivery close kept upstream alive"
         assert worker_finished.wait(0.5), "structured delivery provider kept running"
         assert run_id not in run_control._CANCEL_REGISTRY
-        assert release_runtime.health_fields()["active_agent_runs"] == before
+        assert len(run_control._CANCEL_REGISTRY) == before
         assert not delivery_session._session_active(run_id)
         assert RunJournal.load(run_id).state["status"] == "interrupted"
         assert dispatches == [] and not (tmp_path / "private.py").exists()
@@ -662,7 +703,7 @@ def test_close_at_done_releases_retained_iterators_without_cancelling_success(tm
         return inner
 
     monkeypatch.setattr(agent_loop, "_stream_code_agent_core", retain_core)
-    before = release_runtime.health_fields()["active_agent_runs"]
+    before = len(run_control._CANCEL_REGISTRY)
     raw = agent_loop.stream_code_agent(
         user_message="Привет", project_root=tmp_path, run_id=run_id,
         chat_fn=lambda **kwargs: response("Привет"), auto_remember=False,
@@ -680,7 +721,7 @@ def test_close_at_done_releases_retained_iterators_without_cancelling_success(tm
         stream.close()
         assert run_id not in run_control._CANCEL_REGISTRY
         assert not owner.is_set(), "closing successful output must not request Stop"
-        assert release_runtime.health_fields()["active_agent_runs"] == before
+        assert len(run_control._CANCEL_REGISTRY) == before
         assert RunJournal.load(run_id).state["status"] == "completed"
     finally:
         stream.close()
@@ -712,7 +753,7 @@ def test_public_close_finishes_journal_when_inner_close_raises(tmp_path, monkeyp
 def test_close_at_tool_started_prevents_dispatch(tmp_path, monkeypatch):
     run_id = "contracts-close-before-dispatch"
     monkeypatch.setattr(agent_loop, "_kernel_exec", lambda *args, **kwargs: pytest.fail("late dispatch after close"))
-    before = release_runtime.health_fields()["active_agent_runs"]
+    before = len(run_control._CANCEL_REGISTRY)
     stream = agent_loop.stream_code_agent(
         user_message="Прочитай state.txt.", project_root=tmp_path, run_id=run_id,
         chat_fn=lambda **kwargs: response(calls=[call("read_file", path="state.txt")]),
@@ -726,7 +767,7 @@ def test_close_at_tool_started_prevents_dispatch(tmp_path, monkeypatch):
     finally:
         stream.close()
     assert run_id not in run_control._CANCEL_REGISTRY
-    assert release_runtime.health_fields()["active_agent_runs"] == before
+    assert len(run_control._CANCEL_REGISTRY) == before
     assert RunJournal.load(run_id).state["status"] == "interrupted"
 
 
@@ -738,13 +779,13 @@ def test_close_at_run_resumed_finishes_journal_before_core_creation(tmp_path, mo
     )
     assert next(initial)["type"] == "run_started"
     initial.close()
-    before = release_runtime.health_fields()["active_agent_runs"]
+    before = len(run_control._CANCEL_REGISTRY)
     monkeypatch.setattr(agent_loop, "_stream_code_agent_core", lambda **kwargs: pytest.fail("Resume core was started after close"))
     stream = agent_loop.stream_code_agent(**build_continuation_kwargs(run_id))
     assert next(stream)["type"] == "run_resumed"
     stream.close()
     assert run_id not in run_control._CANCEL_REGISTRY
-    assert release_runtime.health_fields()["active_agent_runs"] == before
+    assert len(run_control._CANCEL_REGISTRY) == before
     assert RunJournal.load(run_id).state["status"] == "interrupted"
 
 

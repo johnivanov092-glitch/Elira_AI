@@ -5,7 +5,6 @@ import helpnetMark from "../assets/helpnet-mark.svg";
 import { IconButton } from "../ui/Button";
 import { ContextLibraryChip } from "./ContextLibraryChip";
 import { DriftChip } from "./DriftChip";
-import { ReleaseUpdateChip } from "./ReleaseUpdateChip";
 
 type TopbarProps = {
   project: string;
@@ -67,7 +66,6 @@ export function Topbar({
       </button>
 
       <div className="ml-auto flex gap-2">
-        <ReleaseUpdateChip />
         <DriftChip />
         <ContextLibraryChip />
         <IconButton onClick={onSettings} title="Настройки" aria-label="Настройки">

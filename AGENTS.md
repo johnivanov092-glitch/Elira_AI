@@ -51,6 +51,28 @@ encoding — fix it, don't suppress the test.
   `.venv` / `node_modules` are unsafe during recursive worktree cleanup.
 - Record the user's lasting code/behavior decisions in Atlas as instructed.
 
+## Git checkpoints and persistent data
+
+- Run the working checkout with `Elira.bat`. Record source checkpoints as Git
+  commits and push the requested branch to GitHub. Use `git revert` to undo a
+  published change. Atlas continues to check edits. Elira follows this same
+  workflow when editing its own source.
+- Keep personal data, local configuration, packages, journals, skill environments
+  and database backups on their existing paths. Roll back code independently of data.
+- Do not recursively copy the full working folder into tests or backups.
+  Exclude `.runtime`, `data`, `models`, `.git`, dependency trees and Rust `target`;
+  use tracked code and small isolated fixtures with independent dependencies.
+- Reuse task-owned scratch/build paths between attempts. At task completion,
+  remove unused disposable copies, dependency trees and caches created by that
+  task; retain small scripts, patches and verification reports. Preserve active
+  worktrees, unique changes, shared dependencies and files used by live processes.
+- Apply the same rule to Atlas test sandboxes; never remove or copy its live
+  SQLite DB/WAL/SHM as ordinary scratch files. Preserve complete database backups.
+- Before a large copy/build, measure free space and the expected write size.
+  After cleanup, verify exact target removal and protected paths, and report
+  folder size and actual free disk space. Never accumulate full timestamped
+  copies on every retry or rebuild just to validate a documentation-only change.
+
 ## Gates (run before finishing)
 ```powershell
 cd D:\AIWork\Elira_AI

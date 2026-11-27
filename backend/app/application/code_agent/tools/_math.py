@@ -64,6 +64,7 @@ def tool_math(project_root: Path, *, request: Any = None, **flat: Any) -> dict[s
             completed = subprocess.run(
                 [_skill_python(root), str(script), "--input", str(source)],
                 capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 stdin=subprocess.DEVNULL,
                 timeout=_TIMEOUT_SECONDS,
                 env=_agent_child_env(),

@@ -27,9 +27,48 @@ from app.application.code_agent.run_control import (
     wait_workflow_response,
 )
 from app.core.redaction import redact_secrets
+from app.application.agent_kernel.runtime_context import observe_provider_progress
 
 
 _LLM_HEARTBEAT_EVERY = 10.0
+PROVIDER_REVIEW_SECONDS = 30.0
+OBSERVE_TOOL = "observe_tool_call"
+OBSERVE_SCHEMA = {"type": "function", "function": {
+    "name": OBSERVE_TOOL,
+    "description": "Wait for the current provider call and read its result or updated transport status. The call runs once.",
+    "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+}}
+
+
+def is_observed_provider(name: str) -> bool:
+    return name == "mcp" or name.startswith("ssh_") or "__" in name
+
+
+@dataclass
+class ProviderCall:
+    """Keep the approved generator (and its original worker) within this run."""
+
+    request: ToolExecutionRequest
+    events: Generator
+    progress: str = ""
+
+    def advance(self):
+        while True:
+            try:
+                event = next(self.events)
+            except StopIteration as done:
+                return done.value
+            if "__provider_wait__" in event:
+                self.progress = event["__provider_wait__"]
+                return None
+            yield event
+
+    def observation(self) -> str:
+        return (f"{self.request.tool_name} продолжает выполняться. {self.progress} "
+                "Проверь причину задержки по доступным данным. "
+                "Для получения результата этого же вызова используй observe_tool_call({}).")
+
+
 RUNTIME_WORKFLOW_STATUSES = frozenset({
     "needs_input", "needs_secret", "needs_elevation", "waiting_approval",
 })
@@ -67,7 +106,7 @@ def _paused_event(
     }
 
 
-def _exec_with_heartbeat(thunk, step, cancel_event: threading.Event | None = None):
+def _exec_with_heartbeat(thunk, step, cancel_event: threading.Event | None = None, *, review=False):
     """Run a blocking tool call (thunk) in a daemon thread, yielding `heartbeat`
     events every _LLM_HEARTBEAT_EVERY seconds while it runs. This keeps progress
     observable during a long network scan, build or test without imposing a
@@ -76,10 +115,16 @@ def _exec_with_heartbeat(thunk, step, cancel_event: threading.Event | None = Non
     and unwraps the result."""
     box: dict[str, Any] = {}
     finished = threading.Event()
+    stage = "Вызов принят исполнителем, результат ещё не получен."
+
+    def set_stage(value: str) -> None:
+        nonlocal stage
+        stage = value
 
     def _run() -> None:
         try:
-            box["r"] = thunk()
+            with observe_provider_progress(set_stage):
+                box["r"] = thunk()
         except BaseException as exc:  # noqa: BLE001 — re-raised in the generator
             box["e"] = exc
         finally:
@@ -90,6 +135,8 @@ def _exec_with_heartbeat(thunk, step, cancel_event: threading.Event | None = Non
     # polls (or a small interval) never triggers the elapsed-time check.
     _poll = min(1.0, max(0.02, _LLM_HEARTBEAT_EVERY / 2.0))
     _last = time.monotonic()
+    started = _last
+    next_review = started + PROVIDER_REVIEW_SECONDS
     while not finished.wait(timeout=_poll):
         if cancel_event is not None and cancel_event.is_set():
             yield {
@@ -108,6 +155,9 @@ def _exec_with_heartbeat(thunk, step, cancel_event: threading.Event | None = Non
         if _now - _last >= _LLM_HEARTBEAT_EVERY:
             yield {"type": "heartbeat", "step": step}
             _last = _now
+        if review and _now >= next_review and not finished.is_set():
+            yield {"__provider_wait__": f"Прошло {int(_now - started)} с. {stage}"}
+            next_review = time.monotonic() + PROVIDER_REVIEW_SECONDS
     if "e" in box:
         raise box["e"]
     yield {"__result__": box["r"]}
@@ -122,6 +172,7 @@ def run_tool(
     cancel_event: threading.Event,
     pause_for_workflow_request: bool,
     result_observer: Callable[[dict[str, Any]], None] | None = None,
+    review: bool = False,
 ) -> Generator[dict[str, Any], None, ExecutionOutcome]:
     """Execute one prepared request; approved arguments remain unchanged."""
     name = request.tool_name
@@ -136,7 +187,7 @@ def run_tool(
         }
     result = None
     for heartbeat in _exec_with_heartbeat(
-        lambda: executor(request, dispatch_fn=dispatch_fn), step, cancel_event,
+        lambda: executor(request, dispatch_fn=dispatch_fn), step, cancel_event, review=review,
     ):
         if "__result__" in heartbeat:
             result = heartbeat["__result__"]
@@ -201,7 +252,7 @@ def run_tool(
                     "arguments": redact_secrets(parsed_args),
                 }
             for heartbeat in _exec_with_heartbeat(
-                lambda: executor(request, dispatch_fn=dispatch_fn), step, cancel_event,
+                lambda: executor(request, dispatch_fn=dispatch_fn), step, cancel_event, review=review,
             ):
                 if "__result__" in heartbeat:
                     result = heartbeat["__result__"]

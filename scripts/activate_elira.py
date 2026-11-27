@@ -1,4 +1,4 @@
-"""Restore an owned installed Elira window after canonical Foundation open."""
+"""Restore the desktop running from this Git checkout. Exit 3 when it is closed."""
 from __future__ import annotations
 
 import argparse
@@ -6,7 +6,6 @@ import ctypes
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import subprocess
 import sys
@@ -15,7 +14,7 @@ import uuid
 
 MAGIC = 'EliraDesktopActivation'
 VERSION = 1
-EXECUTABLE = 'src-tauri/target/release/elira-desktop.exe'
+NO_RECEIVER = 3
 
 
 class ActivationError(RuntimeError):
@@ -44,34 +43,6 @@ def read_json(path: Path, limit: int = 65536):
         raise ActivationError('Activation metadata cannot be read') from error
 
 
-def bindings() -> dict[str, Path]:
-    import winreg
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Elira\EliraFoundation',
-                       0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
-        result = {name: Path(winreg.QueryValueEx(key, name)[0])
-                  for name in ('InstallRoot', 'StateRoot', 'Published', 'Data')}
-    for value in result.values():
-        plain(value)
-    return result
-
-
-def foundation_status(paths):
-    result = subprocess.run([str(paths['InstallRoot'] / 'python/python.exe'), '-I', '-S', '-B',
-                             str(paths['InstallRoot'] / 'host/foundation_client.py'),
-                             '--service', 'EliraFoundation', 'status'], stdin=subprocess.DEVNULL,
-                            capture_output=True, timeout=8, check=False,
-                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-    if result.returncode:
-        raise ActivationError('Installed Foundation status is unavailable')
-    try:
-        status = json.loads(result.stdout)
-        if not isinstance(status, dict):
-            raise ValueError('Invalid status envelope')
-        return status
-    except ValueError as error:
-        raise ActivationError('Invalid Foundation status response') from error
-
-
 def process_image(pid: int) -> Path:
     from ctypes import wintypes
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -94,39 +65,6 @@ def process_image(pid: int) -> Path:
         kernel.CloseHandle(handle)
 
 
-def activation_plan(paths, status, image_reader=process_image):
-    active, pid = status.get('active'), status.get('ui_pid')
-    if (not isinstance(active, str) or active in ('.', '..')
-            or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}', active)
-            or status.get('running') is not True or status.get('desired_running') is not True
-            or type(pid) is not int or pid <= 0):
-        raise ActivationError('Foundation has no running owned UI to restore')
-    root = paths['Published'] / active
-    record = read_json(paths['StateRoot'] / 'records' / (active + '.json'))
-    if (not isinstance(record, dict) or not isinstance(record.get('root'), str)
-            or record.get('status') != 'verified' or record.get('release_id') != active
-            or Path(record.get('root', '')).resolve() != root.resolve()
-            or record.get('executable') != EXECUTABLE
-            or not re.fullmatch(r'[a-f0-9]{64}', str(record.get('sha256', '')))):
-        raise ActivationError('Owned UI does not have its exact verified Published receipt')
-    marker_path = root / 'src-tauri/activation.json'
-    plain(marker_path)
-    if not marker_path.is_file():
-        raise ActivationError('This installed release has no supported activation protocol')
-    marker = read_json(marker_path, 256)
-    if (not isinstance(marker, dict) or type(marker.get('version')) is not int
-            or marker != {'magic': MAGIC, 'version': VERSION}):
-        raise ActivationError('This installed release has no supported activation protocol')
-    executable = root / EXECUTABLE
-    plain(executable)
-    if not executable.is_file() or image_reader(pid).resolve() != executable.resolve():
-        raise ActivationError('UI PID is outside the exact active Published executable')
-    plain(paths['Data'])
-    if not paths['Data'].is_dir():
-        raise ActivationError('Registered activation data directory is unavailable')
-    return executable, pid
-
-
 def validate_ack(ack, nonce, target, pid, started_ms, now_ms):
     expected = {'magic', 'version', 'nonce', 'target', 'ui_pid', 'created_unix_ms', 'ok', 'error'}
     if (not isinstance(ack, dict) or set(ack) != expected or ack['magic'] != MAGIC
@@ -140,12 +78,14 @@ def validate_ack(ack, nonce, target, pid, started_ms, now_ms):
     return ack
 
 
-def activate(paths, status, target):
+def activate(executable: Path, data: Path, target: str) -> bool:
     if target not in ('main', 'helpnet'):
         raise ActivationError('Activation target must be main or helpnet')
-    executable, pid = activation_plan(paths, status)
+    plain(executable)
+    if not executable.is_file():
+        return False
     nonce = uuid.uuid4().hex
-    directory = paths['Data'] / '.activation'
+    directory = data / '.activation'
     plain(directory)
     directory.mkdir(exist_ok=True)
     plain(directory)
@@ -161,12 +101,19 @@ def activate(paths, status, target):
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                timeout=10, check=False,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        if child.returncode == NO_RECEIVER:
+            return False
         if child.returncode:
             raise ActivationError(f'Activation receiver unavailable (exit {child.returncode})')
-        ack = validate_ack(read_json(response, 4096), nonce, target, pid, started_ms, int(time.time() * 1000))
+        ack = read_json(response, 4096)
+        pid = ack.get('ui_pid') if isinstance(ack, dict) else None
+        if type(pid) is not int or pid <= 0 or process_image(pid).resolve() != executable.resolve():
+            raise ActivationError('Activation response did not come from this checkout')
+        ack = validate_ack(ack, nonce, target, pid, started_ms, int(time.time() * 1000))
         validated = True
         if not ack['ok']:
             raise ActivationError('The existing UI could not restore the requested window')
+        return True
     finally:
         if validated:
             response.unlink(missing_ok=True)
@@ -177,11 +124,15 @@ def main():
     parser.add_argument('--target', choices=('main', 'helpnet'), default='main')
     args = parser.parse_args()
     try:
-        paths = bindings()
-        activate(paths, foundation_status(paths), args.target)
+        checkout = Path(__file__).resolve().parents[1]
+        target_dir = Path(os.environ.get('CARGO_TARGET_DIR') or checkout / 'src-tauri/target').absolute()
+        executable = target_dir / 'debug/elira-desktop.exe'
+        data = Path(os.environ.get('ELIRA_DATA_DIR') or checkout / 'data').absolute()
+        if not activate(executable, data, args.target):
+            return NO_RECEIVER
     except (ActivationError, OSError, subprocess.TimeoutExpired) as error:
         print(f'Elira activation: {error}', file=sys.stderr)
-        return 3
+        return 1
     print('Elira window restored.')
     return 0
 

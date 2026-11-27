@@ -22,40 +22,20 @@ if exist "%BACKEND_ENV_LOCAL%" (
   )
 )
 
-if not exist ".venv" (
+powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO_ROOT%\scripts\backend_preflight.ps1" -RepoRoot "%REPO_ROOT%" -BackendPython "%BACKEND_PY%" -Port 8000
+if "%ERRORLEVEL%"=="10" (
+  echo [INFO] An Elira backend is already running on port 8000.
+  exit /b 0
+)
+if errorlevel 1 exit /b 1
+
+if not exist "%BACKEND_PY%" (
   py -m venv .venv
+  if errorlevel 1 exit /b 1
+  "%BACKEND_PY%" -m pip install -r requirements.txt
+  if errorlevel 1 exit /b 1
 )
 
 call ".venv\Scripts\activate.bat"
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-
-powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO_ROOT%\scripts\backend_preflight.ps1" -RepoRoot "%REPO_ROOT%" -BackendPython "%BACKEND_PY%" -Port 8000 -AutoStopEliraBackend
-set "PREFLIGHT_EXIT=%ERRORLEVEL%"
-
-if "%PREFLIGHT_EXIT%"=="20" (
-  echo [ERROR] Port 8000 already belongs to another process.
-  echo [HINT] Stop the conflicting backend and retry.
-  endlocal
-  pause
-  exit /b 1
-)
-
-if "%PREFLIGHT_EXIT%"=="21" (
-  echo [ERROR] Failed to stop the previous Elira backend automatically.
-  echo [HINT] Close it manually and retry.
-  endlocal
-  pause
-  exit /b 1
-)
-
-if "%PREFLIGHT_EXIT%"=="10" (
-  echo [INFO] Reusing existing backend on 127.0.0.1:8000.
-  exit /b 0
-)
-
-set ELIRA_DATA_DIR=%ELIRA_DATA_DIR%
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-
-endlocal
-pause
+"%BACKEND_PY%" -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+exit /b %ERRORLEVEL%

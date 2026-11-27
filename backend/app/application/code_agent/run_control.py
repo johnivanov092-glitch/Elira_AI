@@ -185,8 +185,6 @@ def _register_run(run_id: str, *, resume: bool = False) -> threading.Event:
 
 
 def _claim_run(run_id: str, *, resume: bool) -> threading.Event:
-    from app.core.release_runtime import begin_agent_run
-
     ev = threading.Event()
     with _REGISTRY_LOCK:
         if run_id in _CANCEL_REGISTRY:
@@ -203,7 +201,6 @@ def _claim_run(run_id: str, *, resume: bool) -> threading.Event:
             _CANCEL_REQUESTED.discard(run_id)
         elif run_id in _CANCEL_REQUESTED:
             ev.set()
-        begin_agent_run(run_id)
         _CANCEL_REGISTRY[run_id] = ev
         handle = LLMStreamCancelHandle()
         _UPSTREAM_HANDLE_REGISTRY[id(ev)] = handle
@@ -234,8 +231,6 @@ def _unregister_run(run_id: str) -> None:
 
 
 def _release_run(run_id: str) -> None:
-    from app.core.release_runtime import end_agent_run
-
     with _REGISTRY_LOCK:
         ev = _CANCEL_REGISTRY.pop(run_id, None)
         if ev is not None:
@@ -246,8 +241,6 @@ def _release_run(run_id: str) -> None:
         upstream_handle = (
             _UPSTREAM_HANDLE_REGISTRY.pop(id(ev), None) if ev is not None else None
         )
-        if ev is not None:
-            end_agent_run(run_id)
     if upstream_handle is not None:
         try:
             upstream_handle.close()

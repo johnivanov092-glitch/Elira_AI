@@ -195,7 +195,7 @@ def test_task_guidance_survives_real_loop_compaction(tmp_path, monkeypatch, summ
     assert all(base_system(messages) == base_system(calls[0]) for messages in calls)
 
 
-def test_user_confirmation_guidance_is_pinned_before_work_and_restored_on_resume(tmp_path, monkeypatch):
+def test_git_guidance_is_pinned_before_work_and_restored_on_resume(tmp_path, monkeypatch):
     from app.application.code_agent.agent_loop import request_cancel
     from app.application.code_agent.delivery_session import build_continuation_kwargs
     from app.application.code_agent.task_guidance import task_guidance_blocks
@@ -208,10 +208,8 @@ def test_user_confirmation_guidance_is_pinned_before_work_and_restored_on_resume
         calls.append(deepcopy(kwargs["messages"]))
         content = runtime_section(kwargs["messages"])
         assert content.count("[Инструкции текущей задачи]") == 1
-        assert "«Установить сейчас» или «Позже»" in content
-        assert "Не вызывай confirm за пользователя и не имитируй его нажатие" in content
-        assert "проверено, ожидает пользователя" in content
-        assert "без нового диалога" in content
+        assert "Git-репозиторий" in content
+        assert "сохрани чужие изменения" in content
         return {"message": {"content": "Прочитано." if len(calls) > 1 else "", "tool_calls": [] if len(calls) > 1 else [{
             "id": "read-before-stop", "function": {"name": "read_file", "arguments": {"path": "state.txt"}},
         }]}}

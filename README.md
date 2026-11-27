@@ -5,27 +5,25 @@ PC owns tools, conversations, resources and orchestration. A LAN server supplies
 OpenAI-compatible local inference. Start with [the documentation index](docs/README.md)
 and [repository working rules](AGENTS.md).
 
-## Source and installed application
+## Run from Git
 
-Normal Windows entry point: `Elira.bat`. When Windows Foundation is registered,
-the launcher uses its protected client. Without Foundation it can use the
-configured legacy release supervisor or development fallback.
-
-Editing, merging or pulling this checkout does not update a separately installed
-release. The release workflow and proof requirements are in
-[RELEASE_LIFECYCLE.md](docs/RELEASE_LIFECYCLE.md).
+Start `Elira.bat` in this checkout. It runs the local FastAPI backend and Tauri desktop.
+Cargo embeds the Git frontend at `http://tauri.localhost`, preserving the desktop's
+WebView2 settings and Helpnet access. Unchanged frontend files reuse the cached build.
+Restart the application after backend changes. Atlas checks the working tree.
+Create a checkpoint by committing the intended source files and pushing the branch to GitHub.
+To undo a shared change, use `git revert <commit>` and restart Elira.
+The application keeps its databases, settings, journals and installed skills on this machine.
 
 ## Development setup
 
 The current Windows development environment uses Python 3.10. The following
-commands assume a working Python on PATH, Node/npm, and a backend development
-environment with the test packages needed for the selected tests:
+commands assume Python on PATH, Node/npm and the Windows Rust/Cargo toolchain.
 
 ```powershell
 cd D:\AIWork\Elira_AI
 python -m venv backend\.venv
 backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-npm ci
 npm --prefix frontend ci
 ```
 
@@ -71,12 +69,11 @@ apply; loopback alone is not a promise that an arbitrary web page is trusted.
 
 | Entry point | Purpose |
 | --- | --- |
-| `Elira.bat` | Normal application/release entry point |
+| `Elira.bat` | Run this Git checkout |
 | `Elira_Mobile.bat` | LAN/mobile launcher |
 | `kill_elira.bat` | Existing process-stop helper |
-| `scripts\run_tauri_dev.bat` | Backend preflight/start and Tauri development |
+| `scripts\run_tauri_dev.bat` | Alias for `Elira.bat`. Opens the Git desktop with the existing WebView2 profile and its loopback backend. |
 | `scripts\build_exe.bat` | Tauri installer build |
-| `scripts\Elira_Autonomy_Test.bat` | Historical isolated autonomy-trial launcher |
 
 For browser development, start these in separate terminals:
 
@@ -90,9 +87,6 @@ cd D:\AIWork\Elira_AI
 npm --prefix frontend run dev
 ```
 
-The Tauri development wrapper owns its backend startup and sets the existing
-external-backend flag. It is not a release activation command.
-
 ## Verification
 
 Use Atlas and focused tests while work has open questions. The final repository
@@ -105,8 +99,8 @@ backend\.venv\Scripts\python.exe -m pytest -q
 git diff --check
 ```
 
-A failed check remains a failure in the report. Build success does not certify a
-live model task, native UI acceptance or installed-release admission.
+A failed check remains a failure in the report. Verify live model tasks and
+native UI behavior separately.
 [AGENT_EVALS.md](docs/AGENT_EVALS.md) distinguishes these forms of evidence.
 
 ## Repository layout
@@ -121,5 +115,4 @@ empty. A worktree or old branch name does not prove unmerged work: compare curre
 refs, ancestry and diffs against `main` before reporting it.
 
 Work in a named branch in a separate worktree; do not switch the live checkout
-away from `main`. Commit/merge/push follow the user's authorization. Release
-activation has its separate confirmation contract.
+away from `main`. Commit/merge/push follow the user's authorization.

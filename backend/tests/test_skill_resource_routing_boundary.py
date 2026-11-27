@@ -1,4 +1,4 @@
-"""Resource instructions keep skill authoring outside the sealed app release."""
+"""Resource instructions distinguish installed skills from Git-managed application code."""
 from __future__ import annotations
 
 import json
@@ -30,16 +30,15 @@ def test_resource_metadata_exposes_both_processing_paths_without_contents(histor
     assert "PRIVATE_STORAGE_PATH" not in context and "PRIVATE_CONTENT" not in context
 
 
-def test_project_guidance_scopes_candidates_to_sealed_app_and_keeps_skills_mutable():
+def test_project_guidance_uses_git_for_app_and_keeps_skills_mutable():
     guidance = task_guidance_blocks({"read_file"})["project"]
 
-    assert "запечатанного кода и зависимостей приложения Elira" in guidance
+    assert "Git-репозиторий" in guidance
+    assert "AGENTS.md" in guidance
     assert "data/skills/<имя>/" in guidance
     assert "SKILL.md, скрипты и своя .venv" in guidance
-    assert "без кандидата приложения" in guidance
-    assert "разрешения определяет Workflow" in guidance
-    assert "Не вызывай confirm за пользователя" in guidance
-    assert "действующую версию А и её .venv не меняй" in guidance
+    assert "Разрешения определяет Workflow" in guidance
+    assert "elira_release.py" not in guidance
 
 
 def test_request_metadata_does_not_document_an_exclusive_processing_route():

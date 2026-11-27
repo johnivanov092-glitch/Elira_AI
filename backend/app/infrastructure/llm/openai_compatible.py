@@ -122,13 +122,12 @@ def _close_cancelable_response(
 _LLM_RETRY_ATTEMPTS = 3
 _LLM_RETRY_BACKOFF_S = 0.5
 
-# Live server context window (/props) cache. /v1/models does NOT expose the
-# loaded n_ctx, so /props (default_generation_settings.n_ctx) is the only
-# truthful source of the real window. Cached briefly so a server restart with a
-# new -c value is adopted within the TTL, without an app restart.
+# The runtime window and Inkling flag come from one probe. A fresh agent run
+# picks up switches on a shared endpoint even when the model alias is unchanged.
 _PROPS_CTX_TTL_S = 120.0
-_props_ctx_cache: dict[str, tuple[float, int | None]] = {}
+_props_ctx_cache: dict[str, tuple[float, int | None, bool]] = {}
 _sampling_backends: dict[str, str] = {}
+_PROMPT_LAYOUTS = frozenset({"append", "system_section"})
 _sampling_omissions: set[tuple[str, str, tuple[str, ...]]] = set()
 
 
@@ -906,8 +905,8 @@ def list_models() -> list[dict[str, Any]]:
     return result
 
 
-def _models_context_window(cfg: OpenAICompatibleConfig) -> int | None:
-    """Served window from vLLM's ``/v1/models`` ``max_model_len``.
+def _models_context_info(cfg: OpenAICompatibleConfig) -> tuple[int | None, bool]:
+    """Served window and Inkling flag from vLLM's ``/v1/models``.
 
     llama.cpp omits this field, so its ``/models`` can never yield a stale
     config-sized window here. Prefers the configured model id, then any entry.
@@ -920,15 +919,17 @@ def _models_context_window(cfg: OpenAICompatibleConfig) -> int | None:
     response.raise_for_status()
     data = response.json()
     models = data.get("data") if isinstance(data, dict) else None
-    windows: dict[str, int] = {}
+    model_info: dict[str, tuple[int, bool]] = {}
     for item in models if isinstance(models, list) else []:
         if isinstance(item, dict):
-            if item.get("owned_by") == "vllm":
+            vllm = item.get("owned_by") == "vllm"
+            if vllm:
                 _sampling_backends[cfg.base_url] = "vllm"
             window = _positive_int(item.get("max_model_len"))
             if window:
-                windows[str(item.get("id") or "")] = window
-    return windows.get(cfg.model) or next(iter(windows.values()), None)
+                inkling = vllm and "inkling" in str(item.get("root") or "").lower()
+                model_info[str(item.get("id") or "")] = (window, inkling)
+    return model_info.get(cfg.model) or next(iter(model_info.values()), (None, False))
 
 
 def server_context_window(*, fresh: bool = False) -> int | None:
@@ -953,6 +954,7 @@ def server_context_window(*, fresh: bool = False) -> int | None:
         if cached is not None and (now - cached[0]) < _PROPS_CTX_TTL_S:
             return cached[1]
     value: int | None = None
+    inkling = False
     _sampling_backends.pop(cfg.base_url, None)
     try:
         # base_url ends with /v1 (OpenAI-compat); /props lives at the server root.
@@ -974,8 +976,32 @@ def server_context_window(*, fresh: bool = False) -> int | None:
         value = None
     if value is None:
         try:
-            value = _models_context_window(cfg)
+            value, inkling = _models_context_info(cfg)
         except Exception:
             value = None
-    _props_ctx_cache[cfg.base_url] = (now, value)
+    _props_ctx_cache[cfg.base_url] = (now, value, inkling)
     return value
+
+
+def server_uses_inkling() -> bool:
+    """Return the checkpoint family observed by the context-window probe."""
+    cfg = local_llm_config()
+    if not cfg.enabled:
+        return False
+    server_context_window()
+    cached = _props_ctx_cache.get(cfg.base_url)
+    return bool(cached and cached[2])
+
+
+def server_prompt_layout() -> str:
+    """How runtime blocks reach the live model: ``system_section`` or ``append``.
+
+    ``LLAMA_SERVER_PROMPT_LAYOUT`` = append | system_section forces one (any
+    other value: auto). Auto uses what the TTL-cached window probe learned from
+    vLLM ``/v1/models``; an unreachable server, llama.cpp or an unknown model
+    keep ``system_section`` — today's request.
+    """
+    forced = _env_value("LLAMA_SERVER_PROMPT_LAYOUT").strip().lower()
+    if forced in _PROMPT_LAYOUTS:
+        return forced
+    return "append" if server_uses_inkling() else "system_section"

@@ -21,7 +21,6 @@ from app.api.routes.registry import ALL_ROUTERS
 from app.application.elira_memory.service import init_db
 from app.application.runtime.status import init_runtime_state
 from app.core.auth import make_auth_middleware
-from app.core import release_runtime
 
 # Centralized logging config (FIX-16). basicConfig is a no-op if the host
 # (uvicorn / pytest) already configured the root logger, so it never clobbers
@@ -82,15 +81,6 @@ def _recover_workflow_requests() -> None:
         logger.warning("workflow request startup recovery failed: %s", exc)
 
 
-def _activate_release_runtime() -> None:
-    _recover_workflow_requests()
-    _recover_background_job_runtime()
-    _warm_integration_runtimes()
-    from app.application.drift.runtime import start_drift_scheduler
-    start_drift_scheduler()
-    _resume_helpnet_watches()
-
-
 def _resume_helpnet_watches() -> None:
     from app.application.it_ops import helpnet_watch, helpnet_disconnect
     from app.core.data_files import data_file
@@ -102,14 +92,10 @@ def _resume_helpnet_watches() -> None:
         helpnet_disconnect.start_worker()
 
 
-release_runtime.set_callbacks(activate=_activate_release_runtime)
-if not release_runtime.is_staging():
-    app.add_event_handler("startup", _recover_background_job_runtime)
-    app.add_event_handler("startup", _warm_integration_runtimes)
-    app.add_event_handler("startup", _resume_helpnet_watches)
+app.add_event_handler("startup", _recover_background_job_runtime)
+app.add_event_handler("startup", _warm_integration_runtimes)
+app.add_event_handler("startup", _resume_helpnet_watches)
 app.add_event_handler("shutdown", _shutdown_integration_runtimes)
-app.add_middleware(release_runtime.ReleaseDrainMiddleware)
-app.add_api_route(release_runtime.CONTROL_PATH, release_runtime.control, methods=["POST"])
 
 
 # Global safety net (FIX-16): any UNhandled route exception returns a generic 500
@@ -162,8 +148,7 @@ from app.application.workflows.db_path import get_workflow_db_path
 from app.application.workflows.store import init_db as init_workflow_db
 init_workflow_db(db_path=get_workflow_db_path())
 
-if not release_runtime.is_staging():
-    _recover_workflow_requests()
+_recover_workflow_requests()
 
 # Workflow-owned interval triggers replace the old separate Pipelines control
 # plane. Tests never start daemon schedulers; production starts it with the
@@ -171,7 +156,7 @@ if not release_runtime.is_staging():
 try:
     import sys as _sys
 
-    if "pytest" not in _sys.modules and not release_runtime.is_staging():
+    if "pytest" not in _sys.modules:
         from app.application.workflows.triggers import start_scheduler
 
         start_scheduler()
@@ -198,7 +183,7 @@ try:
     import sys as _sys
     import threading as _threading
 
-    if "pytest" not in _sys.modules and not release_runtime.is_staging():
+    if "pytest" not in _sys.modules:
         _threading.Thread(target=_prune_observability, name="observability-retention", daemon=True).start()
 except Exception as exc:
     logger.warning("observability retention startup failed: %s", exc)
@@ -222,11 +207,10 @@ except Exception as exc:
 try:
     from app.application.drift.runtime import start_drift_scheduler
 
-    if not release_runtime.is_staging():
-        start_drift_scheduler()
+    start_drift_scheduler()
 except Exception as exc:
     logger.warning("drift detector startup failed: %s", exc)
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "elira-ai-api", **release_runtime.health_fields()}
+    return {"status": "ok", "service": "elira-ai-api"}

@@ -63,6 +63,13 @@ adapters close owned iterators; a successful finish does not depend on a later S
 - User-owned text remains in the `user` role. Runtime blocks are projected into
   the leading system context by `history.project_runtime_roles`; project files,
   web text and attachments retain their untrusted labels.
+- Hybrid-attention models on vLLM (Inkling 2) reuse the prompt cache only from
+  the end of an earlier request. For them (`server_prompt_layout() == "append"`,
+  learned from `/v1/models` `root`, override `LLAMA_SERVER_PROMPT_LAYOUT`)
+  `history.AppendOnlyRuntimeProjection` keeps every step's request an exact
+  extension of the previous one: new or changed runtime blocks follow at the
+  end as a system message instead of rewriting the leading one (owner,
+  2026-11-27). Strict Qwen templates keep the single leading system message.
 
 ## Tools and skills
 
@@ -183,7 +190,7 @@ The terminal panel has its own session owner in `application/terminal/`; it does
 not replace the agent executor. Finite background jobs remain under the existing
 `run_server` owner and its durable journal/process identity checks.
 
-## Persona, inference and release
+## Persona, inference and startup
 
 Elira has one live persona. Legacy `profile_name` input is ignored; dead modes,
 `/api/profiles` and the mood module are removed. Persona evolution and calibration
@@ -195,11 +202,9 @@ A compatible local llama.cpp/vLLM endpoint is deployment configuration, not a
 second provider path. Model identity, context size, sampling support and service
 health require current server evidence. See [SERVER.md](SERVER.md).
 
-Source merge/push, candidate verification, installed admission and visual
-acceptance are separate facts. Windows Foundation is the release owner when
-registered; the local supervisor is the legacy/isolated path. Neither the agent
-nor a test result silently confirms installation. See
-[RELEASE_LIFECYCLE.md](RELEASE_LIFECYCLE.md).
+The desktop and backend run from the local Git working tree. Commits identify
+source checkpoints. Restart the app to load backend changes. The launch and
+rollback commands are in the [README](../README.md#run-from-git).
 
 ## Data ownership and API map
 

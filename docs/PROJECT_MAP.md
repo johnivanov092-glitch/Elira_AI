@@ -1,7 +1,7 @@
 # Project Map
 
 Owners checked against the source tree on 2026-10-18. This maps the repository;
-current installed release, mutable skill revision and external service state
+current working tree, mutable skill revision and external service state
 need their own verification. Use Atlas passports/decisions before edits.
 
 ## Repository
@@ -15,13 +15,13 @@ Elira_AI/
 ├─ skills/        Factory skill folders
 ├─ .agents/       Repository engineering skills, not Elira's skill catalog
 ├─ assets/        Branding and voice-sample documentation
-├─ scripts/       Development, build, checks and release owners
+├─ scripts/       Development, build and checks
 ├─ integrations/  Isolated portal utilities
 ├─ docs/          Current docs; dated history under archive/
 ├─ data/          Machine-local application/skill state (mostly ignored)
 ├─ .agent/        Local run/evaluation evidence
 ├─ .scratch/      Local tasks, notes and implementation evidence
-└─ .runtime/      Dependencies, release state/candidates and logs
+└─ .runtime/      Local dependencies and runtime logs
 ```
 
 The sibling `Elira_AI_Server` owns serving/host operations. It does not own a
@@ -117,10 +117,9 @@ Ignored caches, environments and DBs are not tracked source. Installed skills
 may differ from factory copies, and a clean Git status says nothing about their
 current versions. Do not delete these folders merely to get an empty file list.
 
-## Releases, tests and docs
+## Git, tests and docs
 
-Release manager/service owners and deployment proof are in
-[RELEASE_LIFECYCLE.md](RELEASE_LIFECYCLE.md). Current docs are indexed in
+See [the launcher and Git workflow](../README.md#run-from-git). Current docs are indexed in
 [README.md](README.md); historical plans, snapshots and measurements are under
 [archive/](archive/README.md). Checks and their limits are in
 [AGENT_EVALS.md](AGENT_EVALS.md); final repository gates are in

@@ -127,66 +127,6 @@ pub fn plain_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
-pub fn registered_path(name: &str) -> Result<PathBuf, String> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::System::Registry::{
-        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
-    };
-    if !matches!(name, "Data" | "Platform") {
-        return Err("Unsupported Foundation path binding".into());
-    }
-    let key: Vec<u16> = "SOFTWARE\\Elira\\EliraFoundation\0"
-        .encode_utf16()
-        .collect();
-    let value: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-    let flags = RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY;
-    let mut size = 0;
-    unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(key.as_ptr()),
-            PCWSTR(value.as_ptr()),
-            flags,
-            None,
-            None,
-            Some(&mut size),
-        )
-    }
-    .ok()
-    .map_err(|error| format!("Foundation path lookup failed: {error}"))?;
-    if size == 0 || size > 65536 || size % 2 != 0 {
-        return Err("Invalid Foundation path length".into());
-    }
-    let mut buffer = vec![0u16; size as usize / 2];
-    unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(key.as_ptr()),
-            PCWSTR(value.as_ptr()),
-            flags,
-            None,
-            Some(buffer.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
-    }
-    .ok()
-    .map_err(|error| format!("Foundation path lookup failed: {error}"))?;
-    let length = buffer
-        .iter()
-        .position(|value| *value == 0)
-        .ok_or("Unterminated Foundation path")?;
-    let path = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]));
-    plain_path(&path)?;
-    Ok(path)
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn registered_path(_name: &str) -> Result<PathBuf, String> {
-    Err("Foundation activation is Windows-only".into())
-}
-
 fn ack_path(data: &Path, nonce: &str) -> Result<PathBuf, String> {
     if !valid_nonce(nonce) || !data.is_dir() {
         return Err("Invalid activation data/nonce".into());
@@ -212,7 +152,8 @@ struct Acknowledgement<'a> {
 }
 
 fn acknowledge(request: &Request, result: Result<(), String>) -> Result<(), String> {
-    let path = ack_path(&registered_path("Data")?, &request.nonce)?;
+    let data = crate::runtime_data_dir().ok_or("Elira data directory is unavailable")?;
+    let path = ack_path(&data, &request.nonce)?;
     let ack = Acknowledgement {
         magic: MAGIC,
         version: VERSION,

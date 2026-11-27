@@ -6,7 +6,6 @@ selected by task_guidance when the existing runtime exposes tools.
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -181,15 +180,7 @@ def _build_turn_context(
     ]
     from app.core.config import ROOT_DIR
 
-    platform_root = os.getenv("ELIRA_PLATFORM_ROOT") or str(ROOT_DIR)
-    if platform_root:
-        parts.append(
-            "Стабильная платформа Elira: " + json.dumps(platform_root, ensure_ascii=False)
-            + "; релиз приложения: "
-            + json.dumps(os.getenv("ELIRA_RELEASE_ID", "development"), ensure_ascii=False)
-            + ". Самообновление: docs/RELEASE_LIFECYCLE.md и scripts/elira_release.py "
-            "в этой платформе."
-        )
+    parts.append("Исходники Elira (Git): " + json.dumps(str(ROOT_DIR), ensure_ascii=False))
     from app.application.persona.service import build_persona_context
 
     parts.append(build_persona_context(model_name))

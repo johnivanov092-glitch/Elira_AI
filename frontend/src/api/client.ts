@@ -50,7 +50,7 @@ export function withAuth(init?: HeadersInit, transport: ApiTransport = DEFAULT_A
   return headers;
 }
 
-/** Poll /health until the backend admits application requests or we give up.
+/** Poll /health until the Elira API is ready or we give up.
  *  Returns true if backend is ready, false on timeout.
  *  Uses manual AbortController instead of AbortSignal.timeout()
  *  for compatibility with older WebView2 versions. */
@@ -66,8 +66,7 @@ export async function waitForBackend(
       const r = await fetch(`${API_BASE}/health`, { signal: controller.signal });
       if (r.ok) {
         const health: unknown = await r.json();
-        if (isRecord(health) && health.status === "ok"
-          && health.admitted !== false && health.draining !== true) return true;
+        if (isRecord(health) && health.status === "ok" && health.service === "elira-ai-api") return true;
       }
     } catch {
       // network error or timeout — backend not ready yet

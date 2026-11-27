@@ -25,8 +25,7 @@ reference if the screenshot is moved.
 
 This document records approved visual constraints; it does not certify the
 latest release or every screen. The [autonomy acceptance report](archive/research/AUTONOMY_ADVISOR_ACCEPTANCE_RU.md)
-is dated historical evidence. Current installation is checked through the owner
-described in [RELEASE_LIFECYCLE.md](RELEASE_LIFECYCLE.md).
+is dated historical evidence.
 A browser fixture, native build and visual check of the actual Tauri window
 are separate forms of evidence.
 

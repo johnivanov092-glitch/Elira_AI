@@ -1,4 +1,4 @@
-"""Qwen history and sampling at the real OpenAI HTTP request boundary."""
+"""Model-specific history and sampling at the real OpenAI HTTP request boundary."""
 
 from __future__ import annotations
 
@@ -81,13 +81,15 @@ def _http_response(request, data, *, sse=False):
 @pytest.mark.parametrize("reasoning_field", ["reasoning_content", "reasoning"])
 @pytest.mark.parametrize("effort", ["none", "low"])
 @pytest.mark.parametrize("structured", [False, True], ids=["simple", "planned"])
+@pytest.mark.parametrize("inkling", [False, True], ids=["qwen", "inkling"])
 def test_agent_preserves_reasoning_across_real_tool_dispatch_and_prepared_request(
-    tmp_path, monkeypatch, reasoning_field, effort, structured,
+    tmp_path, monkeypatch, reasoning_field, effort, structured, inkling,
 ):
     endpoint = "http://qwen-protocol.invalid"
     monkeypatch.setenv("LLAMA_SERVER_ENABLED", "true")
     monkeypatch.setenv("LLAMA_SERVER_BASE_URL", endpoint + "/v1")
     monkeypatch.setenv("LLAMA_SERVER_MODEL", "local-model")
+    monkeypatch.setenv("LLAMA_SERVER_PROMPT_LAYOUT", "system_section")
     monkeypatch.setenv("ELIRA_AGENT_RUNS_DIR", str(tmp_path / "runs"))
     monkeypatch.setattr(provider, "_props_ctx_cache", {})
     (tmp_path / "input.txt").write_text("value=42", encoding="utf-8")
@@ -110,7 +112,14 @@ def test_agent_preserves_reasoning_across_real_tool_dispatch_and_prepared_reques
             response.status_code = 404
             return response
         if request.method == "GET" and request.url == endpoint + "/v1/models":
-            return _http_response(request, '{"data":[{"id":"local-model","owned_by":"vllm","max_model_len":65536}]}')
+            root = "/models/Inkling-2-Mini" if inkling else "/models/Qwen3.8-27B"
+            other_root = "/models/Qwen3.8-27B" if inkling else "/models/Inkling-2-Mini"
+            return _http_response(request, json.dumps({
+                "data": [
+                    {"id": "other-model", "owned_by": "vllm", "root": other_root, "max_model_len": 32768},
+                    {"id": "local-model", "owned_by": "vllm", "root": root, "max_model_len": 65536},
+                ],
+            }))
         assert (request.method, request.url) == ("POST", endpoint + "/v1/chat/completions")
         payloads.append(json.loads(request.body))
         assert len(payloads) <= 2 + planned, "Unexpected additional coordinator turn"
@@ -152,6 +161,11 @@ def test_agent_preserves_reasoning_across_real_tool_dispatch_and_prepared_reques
     assert all(reasoning not in item.get("content", "") for item in messages)
     assert next(event["text"] for event in events if event["type"] == "final_response") == "The file contains value=42."
     for body in payloads:
+        assert body["reasoning_effort"] == effort
+        if inkling:
+            assert body["chat_template_kwargs"] == {"reasoning_effort": effort}
+            assert {"temperature", "top_p", "top_k", "min_p", "presence_penalty", "repetition_penalty"}.isdisjoint(body)
+            continue
         assert body["temperature"] == (1.0 if effort != "none" else 0.7)
         assert body.get("top_p") == (0.95 if effort != "none" else 0.8)
         assert body.get("top_k") == 20

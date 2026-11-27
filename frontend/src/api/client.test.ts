@@ -11,10 +11,10 @@ describe("normalizeError surfaces the backend attach note", () => {
   });
 });
 
-it("waits for admission before treating a staged release as ready", async () => {
+it("waits for the Elira API when another service answers health", async () => {
   const fetch = vi.fn()
-    .mockResolvedValueOnce(new Response(JSON.stringify({ status: "ok", admitted: false, draining: true })))
-    .mockResolvedValueOnce(new Response(JSON.stringify({ status: "ok", admitted: true, draining: false })));
+    .mockResolvedValueOnce(new Response(JSON.stringify({ status: "ok", service: "another-api" })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ status: "ok", service: "elira-ai-api" })));
   vi.stubGlobal("fetch", fetch);
   try {
     expect(await waitForBackend(2, 0)).toBe(true);

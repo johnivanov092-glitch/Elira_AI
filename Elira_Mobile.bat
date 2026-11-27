@@ -1,4 +1,5 @@
 @echo off
+setlocal
 title Elira AI - Mobile Access
 color 0A
 echo.
@@ -86,38 +87,14 @@ echo     1. Телефон и ПК в одной Wi-Fi сети
 echo     2. Открой: http://%IP%:5173
 echo.
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO_ROOT%\scripts\backend_preflight.ps1" -RepoRoot "%REPO_ROOT%" -BackendPython "%BACKEND_PY%" -Port 8000 -AutoStopEliraBackend
-set "PREFLIGHT_EXIT=%ERRORLEVEL%"
-
-if "%PREFLIGHT_EXIT%"=="20" (
-    echo.
-    echo [ERROR] Port 8000 already belongs to another process.
-    echo [HINT] Close the conflicting backend and retry.
-    pause
+powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO_ROOT%\scripts\backend_preflight.ps1" -RepoRoot "%REPO_ROOT%" -BackendPython "%BACKEND_PY%" -Port 8000
+if errorlevel 1 (
+    echo [ERROR] Port 8000 is in use. Close the desktop before starting LAN mode.
     exit /b 1
 )
 
-if "%PREFLIGHT_EXIT%"=="21" (
-    echo.
-    echo [ERROR] Failed to stop the previous Elira backend automatically.
-    echo [HINT] Close it manually and retry.
-    pause
-    exit /b 1
-)
-
-if "%PREFLIGHT_EXIT%"=="11" (
-    echo [INFO] Перезапускаю Elira backend на 0.0.0.0...
-    start /min "Elira Backend (LAN)" cmd /c "set ELIRA_DATA_DIR=%ELIRA_DATA_DIR%&& cd /d \"%REPO_ROOT%\backend\" && .venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000"
-    timeout /t 4 /nobreak > nul
-) else (
-    if "%PREFLIGHT_EXIT%"=="0" (
-    echo [INFO] Запускаю бекенд на 0.0.0.0...
-    start /min "Elira Backend (LAN)" cmd /c "set ELIRA_DATA_DIR=%ELIRA_DATA_DIR%&& cd /d \"%REPO_ROOT%\backend\" && .venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000"
-    timeout /t 4 /nobreak > nul
-) else (
-        echo [INFO] Использую уже запущенный backend на 8000...
-    )
-)
+echo [INFO] Starting the Git backend on the LAN.
+start "Elira Backend (LAN)" /min /D "%REPO_ROOT%\backend" "%BACKEND_PY%" -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 :: ═══ Читаю API-токен, иначе телефон получит 401 (auth включён по умолчанию) ═══
 set "ELIRA_TOKEN="
@@ -125,7 +102,9 @@ if exist "%ELIRA_DATA_DIR%\elira_api_token" set /p ELIRA_TOKEN=<"%ELIRA_DATA_DIR
 
 :: ═══ Запуск фронтенда на 0.0.0.0 ═══
 echo [INFO] Запускаю фронтенд на 0.0.0.0...
-start "" cmd /c "set VITE_API_BASE_URL=http://%IP%:8000&& set VITE_HOST=0.0.0.0&& set VITE_ELIRA_API_TOKEN=%ELIRA_TOKEN%&& cd /d \"%REPO_ROOT%\" && npm --prefix frontend run dev"
+set "VITE_API_BASE_URL=http://%IP%:8000"
+set "VITE_ELIRA_API_TOKEN=%ELIRA_TOKEN%"
+start "Elira Frontend (LAN)" /D "%REPO_ROOT%" cmd /d /c npm.cmd --prefix frontend run dev -- --host 0.0.0.0 --strictPort
 
 timeout /t 3 /nobreak > nul
 

@@ -64,7 +64,7 @@ def test_full_machine_retrieval_keeps_tools_without_authoring_guidance(tmp_path,
     initial = _names(calls[0])
     assert {"read_file", "write_file", "run_bash"} <= initial
     assert all(initial <= _names(call) for call in calls)
-    assert any("Не вызывай confirm за пользователя" in message.get("content", "")
+    assert any("Git-репозиторий" in message.get("content", "")
                for message in calls[0]["messages"])
     assert not any(event.get("tool") in {"write_file", "edit_file", "runtime_control"} for event in events)
 
