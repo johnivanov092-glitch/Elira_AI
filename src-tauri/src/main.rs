@@ -116,6 +116,17 @@ fn foundation_managed() -> bool {
     std::env::var("ELIRA_FOUNDATION_MANAGED").as_deref() == Ok("1")
 }
 
+fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
 fn foundation_command(operation: &str) -> Result<serde_json::Value, String> {
     let python = std::env::var_os("ELIRA_FOUNDATION_PYTHON")
         .ok_or("Foundation Python path is missing")?;
@@ -123,15 +134,9 @@ fn foundation_command(operation: &str) -> Result<serde_json::Value, String> {
         .ok_or("Foundation client path is missing")?;
     let service = std::env::var("ELIRA_FOUNDATION_SERVICE")
         .unwrap_or_else(|_| "EliraFoundation".to_string());
-    let mut command = Command::new(python);
+    let mut command = background_command(python);
     command.args(["-I", "-S", "-B"]).arg(client)
-        .args(["--service", &service, operation, "--wait", "--timeout", "60"])
-        .stdin(Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
+        .args(["--service", &service, operation, "--wait", "--timeout", "60"]);
     let output = command.output().map_err(|e| format!("Foundation client failed: {e}"))?;
     if !output.status.success() {
         return Err(format!("Foundation: {} {}", String::from_utf8_lossy(&output.stdout),
@@ -229,11 +234,7 @@ fn start_backend(
         }
     }
 
-    let mut cmd = if let Some(python) = chosen_python {
-        Command::new(python)
-    } else {
-        Command::new("python")
-    };
+    let mut cmd = background_command(chosen_python.unwrap_or_else(|| "python".into()));
 
     let child = cmd
         .current_dir(&backend_dir)

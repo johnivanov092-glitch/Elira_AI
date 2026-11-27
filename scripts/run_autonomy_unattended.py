@@ -35,7 +35,7 @@ def save(path, value):
 
 def require_admin():
     if os.name != "nt" or not ctypes.windll.shell32.IsUserAnAdmin():
-        raise RuntimeError("Run scripts/Elira_Autonomy_Test.bat as administrator; Windows policy is not changed.")
+        raise RuntimeError("Run Elira_Autonomy_Test.bat as administrator; Windows policy is not changed.")
 
 
 def browser_path(explicit: Path | None = None) -> Path:
@@ -387,7 +387,7 @@ def main():
             arguments.extend(["--playwright-module", str(args.playwright_module.resolve())])
         child = subprocess.Popen(arguments,
                                  cwd=REPO, stdout=output, stderr=subprocess.STDOUT,
-                                 creationflags=HIDDEN | getattr(subprocess, "DETACHED_PROCESS", 0))
+                                 stdin=subprocess.DEVNULL, creationflags=HIDDEN)
     result = {"pid": child.pid, "root": str(root), "result": str(root / "RESULT.json"),
               "thinking": args.reasoning_effort != "none", "reasoning_effort": args.reasoning_effort}
     save(REPO / ".scratch/autonomy-admin-latest.json", result)

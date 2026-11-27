@@ -334,6 +334,21 @@ class RetryTest(_TransportTestBase):
 
 
 class ActionTransportTest(_TransportTestBase):
+    def test_only_the_tool_reply_can_outlast_the_default_read_timeout(self):
+        budgets = {}
+        base = FakeHttpServer()
+
+        def handler(request):
+            budgets[json.loads(request.content)["method"]] = request.extensions["timeout"]
+            return base(request)
+
+        client = self._start(handler)
+        client.call_tool("echo", {"text": "once"})
+        self.assertIsNone(budgets["tools/call"]["read"])
+        self.assertGreater(budgets["tools/call"]["connect"], 0)
+        self.assertGreater(budgets["tools/call"]["write"], 0)
+        self.assertGreater(budgets["initialize"]["read"], 0)
+
     def test_action_with_lost_response_is_not_replayed(self):
         calls = []
         base = FakeHttpServer()

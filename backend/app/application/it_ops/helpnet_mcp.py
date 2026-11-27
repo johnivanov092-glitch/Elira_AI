@@ -278,7 +278,9 @@ def probe(device, name, args):
                              "На ПК он не отправлен. Это не связь с ПК, повтор той же команды не поможет.")
         if len(args["script"]) > MAX_POWERSHELL_SCRIPT_CHARS:
             raise ValueError(_TOO_LONG)
-        timeout = args.get("timeout", 30)
+        # Only a deadline explicitly supplied by the caller ends PowerShell.
+        # The agent's observation interval belongs to the common execution loop.
+        timeout = args.get("timeout")
         # Keep the script as a literal inside the single shared SSH encoder.
         # Double base64 encoding exhausts Windows' command-line budget quickly.
         script = _operator_script(args["script"])
@@ -342,7 +344,7 @@ def probe(device, name, args):
 
 def _execute(device, target, argv, *, timeout=18):
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + timeout if timeout is not None else None
         try:
             while True:
                 try:
@@ -351,7 +353,7 @@ def _execute(device, target, argv, *, timeout=18):
                 except subprocess.TimeoutExpired:
                     if support.target(device) != target:
                         raise RuntimeError("Идентичность ПК изменилась во время SSH-проверки.")
-                    if time.monotonic() >= deadline:
+                    if deadline is not None and time.monotonic() >= deadline:
                         raise RuntimeError("Истекло время ответа SSH.")
         finally:
             if proc.poll() is None:

@@ -12,7 +12,8 @@ logger = logging.getLogger(__name__)
 def _run(cmd, cwd=None, timeout=15):
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                           timeout=timeout, encoding="utf-8", errors="replace")
+                           timeout=timeout, encoding="utf-8", errors="replace",
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return {"ok": r.returncode == 0, "stdout": r.stdout.strip(), "stderr": r.stderr.strip()}
     except FileNotFoundError:
         return {"ok": False, "stdout": "", "stderr": "git не установлен или не найден в PATH"}

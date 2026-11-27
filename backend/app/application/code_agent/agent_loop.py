@@ -58,6 +58,7 @@ from app.application.code_agent.read_file_pages import validated_read_page
 from app.application.code_agent.tool_execution import (
     _exec_with_heartbeat, run_tool, run_ask_user, run_workflow_request,
     run_runtime_workflow, RUNTIME_WORKFLOW_STATUSES,
+    OBSERVE_SCHEMA, OBSERVE_TOOL, ProviderCall, is_observed_provider,
 )
 from app.application.code_agent.answer_acceptance import AnswerAcceptance
 from app.application.code_agent.answer_media import merge_answer_media
@@ -77,6 +78,7 @@ from app.application.projects.scope import project_scope_id
 from app.application.agent_kernel.executor import (
     ToolExecutionRequest,
     execute_tool as _kernel_exec,
+    permission_mode_auto_approves,
     workflow_approval_matches,
 )
 from app.application.agent_kernel.builtin_arguments import normalize_builtin_arguments, validate_builtin_arguments
@@ -115,9 +117,11 @@ from app.core.redaction import redact_secrets
 # summarize_history binds it as a default-arg value.
 from app.application.code_agent.history import (  # noqa: F401
     DEFAULT_MODEL,
+    AppendOnlyRuntimeProjection,
     _coerce_history,
     _local_chat,
     _resolve_code_route,
+    project_for_provider,
     project_runtime_roles,
     summarize_history,
 )
@@ -348,6 +352,9 @@ def _stream_code_agent_core(
         document_page_count_contract = initial_turn.document_page_count_contract
         turn_context = TurnContext(messages=initial_turn.messages, raw_user_message=raw_user_message,
                                    root=root, working_dir=working_dir, run_id=rid)
+        # What this run already sent the model, for servers that need each
+        # step's request to extend the previous one (layout "append").
+        runtime_transcript = AppendOnlyRuntimeProjection()
         # Addresses the user wrote are real by definition; web_fetch opens them
         # without a prior search. Trusted runtime input, never model arguments.
         from app.application.code_agent.tools._web import user_message_urls
@@ -435,6 +442,8 @@ def _stream_code_agent_core(
         _last_glob_matches: tuple[str, ...] = ()
         _read_file_failures: dict[str, int] = {}
         pending_redirected_jobs: set[int] = set()
+        pending_provider: ProviderCall | None = None
+        last_provider_observation = ""
 
         # TaskSpec per-criterion state (Ph7.4/7.5): DONE is decided by verifiers,
         # not the model's word. Each criterion is unconfirmed → confirmed (a matching
@@ -676,6 +685,10 @@ def _stream_code_agent_core(
                     step_schemas.append(_WORKFLOW_REQUEST_SCHEMA)
             if answer_only:
                 step_schemas = []
+            if pending_provider is not None:
+                # This turn observes an action already committed to its transport.
+                # Independent mutations and Workflow pauses wait for its receipt.
+                step_schemas = [*delegate_read_schemas(step_schemas), OBSERVE_SCHEMA]
             command_progress.observe("", {}, {}, epoch=observations.progress_epoch())
             turn_context.add_guidance(schemas=step_schemas, download_requested=download_requested,
                                       task_instructions=task_instructions, step=step,
@@ -697,25 +710,44 @@ def _stream_code_agent_core(
                 )
                 provider_messages = turn_context.messages
                 run_evidence.mark_sources_presented(provider_messages)
-                # The owner's UI text alone stays in the user role; every runtime
-                # block moves into the single system message (decision 2026-10-06).
-                provider_messages = project_runtime_roles(provider_messages)
+                # The owner's UI text alone stays in the user role; runtime blocks
+                # go to the single system message (decision 2026-10-06) or, for
+                # servers that need it, follow as appended system messages
+                # (decision 2026-11-27).
+                provider_messages = project_for_provider(
+                    provider_messages, runtime_transcript, compacted=_compacted,
+                )
                 if provider_messages is not turn_context.messages:
-                    context_usage = get_context_usage(
-                        provider_messages, ctx_size=safe_num_ctx,
-                        reserved_output_tokens=int(context_profile["reserved_output_tokens"]),
-                        reserved_system_tokens=int(context_profile.get("reserved_system_tokens") or 4096),
-                        safety_margin_tokens=int(context_profile.get("safety_margin_tokens") or 2048),
-                        extra_categories={"tools": list(step_schemas)} if step_schemas else None,
-                    )
+                    def _projected_usage(messages: list[dict[str, Any]]) -> dict[str, Any]:
+                        return get_context_usage(
+                            messages, ctx_size=safe_num_ctx,
+                            reserved_output_tokens=int(context_profile["reserved_output_tokens"]),
+                            reserved_system_tokens=int(context_profile.get("reserved_system_tokens") or 4096),
+                            safety_margin_tokens=int(context_profile.get("safety_margin_tokens") or 2048),
+                            extra_categories={"tools": list(step_schemas)} if step_schemas else None,
+                        )
+
+                    context_usage = _projected_usage(provider_messages)
                     critical_threshold = float(
                         ((context_profile.get("compaction_thresholds") or {}).get("critical") or {}).get("percent")
                         or 95.0
                     )
                     safe_input_budget = int(context_profile.get("safe_input_budget") or 0)
-                    if float(context_usage["percent"]) >= critical_threshold or (
-                        safe_input_budget > 0 and int(context_usage["current_tokens"]) > safe_input_budget
-                    ):
+
+                    def _over_budget(usage: dict[str, Any]) -> bool:
+                        return float(usage["percent"]) >= critical_threshold or (
+                            safe_input_budget > 0 and int(usage["current_tokens"]) > safe_input_budget
+                        )
+
+                    if _over_budget(context_usage) and runtime_transcript.active:
+                        # Earlier block versions made the appended request too
+                        # large: send today's request and restart the transcript.
+                        runtime_transcript.reset()
+                        provider_messages = project_for_provider(
+                            turn_context.messages, runtime_transcript, compacted=True,
+                        )
+                        context_usage = _projected_usage(provider_messages)
+                    if _over_budget(context_usage):
                         raise ContextBudgetError(
                             "Контекст составления ответа превышает доступное окно модели.",
                             usage=context_usage,
@@ -936,7 +968,7 @@ def _stream_code_agent_core(
             # content instead of structured tool_calls. Recover them so the
             # loop still works.
             content, tool_calls = recover_tool_calls(content, tool_calls, _inline_tool_names)
-            if answer_only and tool_calls:
+            if answer_only and tool_calls and pending_provider is None:
                 # This turn has no tools: a call the model still wrote is never run,
                 # and the words around it ("Собираю информацию…", KZ run dbd2b141)
                 # announce more work — they are not the answer.
@@ -991,6 +1023,13 @@ def _stream_code_agent_core(
                 call_log.append("repaired malformed internal tool trace")
                 continue
 
+            runtime_poll = pending_provider is not None and not tool_calls
+            if runtime_poll:
+                # Read the outstanding receipt before accepting a proposed answer.
+                # The worker, its approval and the final tool-result role are preserved.
+                tool_calls = [{"id": "runtime_" + uuid.uuid4().hex, "type": "function",
+                               "function": {"name": OBSERVE_TOOL, "arguments": {}}}]
+                content = ""
             if not tool_calls:
                 final_text = _strip_tool_call_markup(content)
                 if not final_text.strip():
@@ -1150,6 +1189,27 @@ def _stream_code_agent_core(
                 # Path recovery/trusted document fields may change execution args below.
                 if isinstance(call_arguments, dict):
                     call_arguments = dict(call_arguments)
+                requested_name = name
+                polling_provider = False
+                if name == OBSERVE_TOOL or (pending_provider and not delegate_tool_allowed(name, parsed_args)):
+                    # Enforce one in-flight provider action. Repeating its arguments
+                    # observes the original request, including the original approval.
+                    same_call = pending_provider and (
+                        (name == OBSERVE_TOOL and call_arguments == {}) or
+                        (name == pending_provider.request.tool_name and call_arguments == pending_provider.request.args)
+                    )
+                    if not same_call:
+                        replay = name == OBSERVE_TOOL and not pending_provider and call_arguments == {} and bool(last_provider_observation)
+                        message = (pending_provider.observation() if pending_provider else
+                                   last_provider_observation if replay else "У этого прогона нет ожидающего вызова.")
+                        turn_context.messages.append({"role": "tool", "name": name,
+                                                      "tool_call_id": call.get("id", ""), "content": message})
+                        yield {"type": "tool_call", "tool": name, "step": step, "arguments": _public_arguments(parsed_args),
+                               "ok": replay, "dispatched": False, "state_changed": False, "result": message}
+                        continue
+                    polling_provider = True
+                    name = pending_provider.request.tool_name
+                    parsed_args = call_arguments = pending_provider.request.args
                 runtime_context: dict[str, str] = {"step": str(step)}
                 if name == "web_fetch":
                     runtime_context["user_urls"] = _web_user_urls
@@ -1163,7 +1223,7 @@ def _stream_code_agent_core(
                             _lookup_step = step
                         runtime_context[WEB_REFERENCE_KEY] = str(_lookup_step)
                     _last_web_step = step
-                recovery = observations.before_dispatch(name, call_arguments, root=root, model_turn=step)
+                recovery = None if polling_provider else observations.before_dispatch(name, call_arguments, root=root, model_turn=step)
                 if recovery is not None:
                     # Count attempted calls even when a later policy denies dispatch.
                     yield {"type": "command_recovery", "step": step, **recovery,
@@ -1358,14 +1418,41 @@ def _stream_code_agent_core(
                         parsed_args,
                     ),
                 )
-                if _request.workflow_approved:
+                if _request.workflow_approved and not polling_provider:
                     pending_workflow_approval = {}
-                execution = yield from run_tool(
-                    _request, dispatch_fn=registry.dispatch_raw, executor=_kernel_exec,
-                    step=step, cancel_event=cancel_event,
-                    pause_for_workflow_request=pause_for_workflow_request,
-                    result_observer=observe_workflow_result,
-                )
+                if (pending_provider and not polling_provider and pause_for_workflow_request
+                        and not (_request.workflow_approved or permission_mode_auto_approves(_request))):
+                    message = "Для этой проверки требуется отдельное одобрение. " + pending_provider.observation()
+                    turn_context.messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
+                                                  "name": name, "content": message})
+                    yield {"type": "tool_call", "tool": name, "step": step, "arguments": _public_arguments(parsed_args),
+                           "ok": False, "dispatched": False, "state_changed": False, "result": message}
+                    continue
+                if not polling_provider:
+                    observe = is_observed_provider(name)
+                    events = run_tool(
+                        _request, dispatch_fn=registry.dispatch_raw, executor=_kernel_exec,
+                        step=step, cancel_event=cancel_event, review=observe,
+                        pause_for_workflow_request=pause_for_workflow_request,
+                        result_observer=observe_workflow_result,
+                    )
+                    if observe:
+                        last_provider_observation = ""
+                        pending_provider = ProviderCall(_request, events)
+                    else:
+                        execution = yield from events
+                if polling_provider or is_observed_provider(name):
+                    execution = yield from pending_provider.advance()
+                    if execution is None:
+                        message = pending_provider.observation()
+                        turn_context.messages.append({"role": "tool", "name": requested_name,
+                                                      "tool_call_id": call.get("id", ""), "content": message})
+                        yield {"type": "tool_call", "step": step, "tool": requested_name,
+                               "arguments": {} if requested_name == OBSERVE_TOOL else _public_arguments(parsed_args),
+                               "ok": True, "status": "running", "execution_status": "running", "runtime_poll": runtime_poll,
+                               "state_changed": False, "result": message}
+                        continue
+                    pending_provider = None
                 if execution.terminal is not None:
                     if execution.result is not None and execution.result.output.get("text"):
                         turn_context.messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
@@ -1533,6 +1620,8 @@ def _stream_code_agent_core(
                     "actual_url", "local_url", "actual_port", "port", "pid", "terminal",
                     "server_started", "media", "action", "kind", "status",
                     "job_id", "log_path", "recovered",
+                    "shell_exit_code", "test_exit_code", "test_exit_source", "test_pid", "test_progress",
+                    "tree_activity", "event_cursor", "wake_reason", "wake_event",
                     "command", "cwd", "command_sha256", "output_sha256", "attempt_id",
                     "source_path", "source_sha256", "execution_id", "receipt_path",
                     "execution_status", "semantic_status",
@@ -1602,6 +1691,10 @@ def _stream_code_agent_core(
                 # it in full; truncating its middle would invalidate its cursor.
                 _tool_content = (_page_text if _read_page is not None
                                  else _truncate_for_llm(text_result, limit=result_limit))
+                if polling_provider:
+                    verdict = "завершился" if _tool_ok else "завершился с ошибкой"
+                    last_provider_observation = f"Вызов {name} {verdict}. Результат:\n{_tool_content}"
+                    _tool_content = last_provider_observation
                 if _read_page is not None and _read_recovered_from:
                     # Preserve both the resolved path note and the whole page.
                     _tool_content = _truncate_for_llm(
@@ -1624,7 +1717,8 @@ def _stream_code_agent_core(
                 )
                 if _unchanged_read and recovery_context:
                     _unchanged_read += "\n\n" + recovery_context
-                _tool_message = {"role": "tool", "content": _unchanged_read or _tool_content, "name": name}
+                _tool_message = {"role": "tool", "content": _unchanged_read or _tool_content, "name": requested_name,
+                                 "tool_call_id": call.get("id", "")}
                 turn_context.messages.append(_tool_message)
                 if not _unchanged_read:
                     turn_context.working_set.record(
@@ -1876,7 +1970,7 @@ def stream_code_agent(
             if event.get("type") in {"tool_started", "tool_call"}:
                 journal.append_command(event)
             journal.append_event(event)
-            if event.get("type") == "tool_call":
+            if event.get("type") == "tool_call" and event.get("execution_status") != "running":
                 result_text = str(event.get("result") or "")
                 tool_ok = bool(event.get("ok", not result_text.lower().startswith("error")))
                 journal.append_event({

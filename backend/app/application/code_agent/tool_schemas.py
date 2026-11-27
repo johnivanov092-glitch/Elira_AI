@@ -468,7 +468,9 @@ def _base_tool_schemas() -> list[dict[str, Any]]:
                     "On Windows this is cmd.exe (use dir/type/where or explicitly invoke "
                     "powershell.exe -NoProfile -Command); single quotes and /dev/null are not cmd syntax. "
                     "On POSIX it is /bin/sh. Returns stdout, stderr, and exit code. "
-                    "Runs until the command exits or the user presses Stop. For a long-lived process that "
+                    "A long command returns running and keeps executing. Inspect its output and diagnose delays "
+                    "via run_server(logs, pid) or an empty command in the same terminal tab. Do not relaunch. "
+                    "For a long-lived process that "
                     "never returns on its own — a dev server, watcher, `npm run dev`, `uvicorn`, "
                     "`flask run` — use run_server so the runtime can track it."
                 ),
@@ -499,8 +501,10 @@ def _base_tool_schemas() -> list[dict[str, Any]]:
                 "description": (
                     "Background process that keeps running across turns: kind='server' for a "
                     "dev server/watcher, kind='job' for a long build, download or scan. start "
-                    "returns the pid at once; logs(pid, wait_seconds up to 600) waits until the "
-                    "job ends or new output appears - never wait with sleep; stop(pid) ends it."
+                    "returns the pid at once; logs(pid, wait_seconds) returns on new output, job "
+                    "completion or the 30-second observation interval. For a job, logs can also "
+                    "show recent CPU and output changes across its observed process tree. Pass "
+                    "the last event_cursor as after_event to wake on the next useful event. stop(pid) ends it."
                 ),
                 "parameters": {
                     "type": "object",
@@ -520,8 +524,15 @@ def _base_tool_schemas() -> list[dict[str, Any]]:
                         },
                         "wait_seconds": {
                             "type": "integer",
-                            "description": "action='logs': wait up to N seconds (max 600) until the job "
+                            "description": "action='logs': wait up to N seconds (agent observes at most 30 at a time) until the job "
                                            "finishes or the server exits/prints new output.",
+                        },
+                        "after_event": {
+                            "type": "string",
+                            "description": "For logs of a finite job, copy its event_cursor here. Returns "
+                                           "on the next test start, test error, new separately captured stderr, "
+                                           "observed child exit, command completion, or after wait_seconds "
+                                           "(up to 30 seconds).",
                         },
                     },
                     "required": [],

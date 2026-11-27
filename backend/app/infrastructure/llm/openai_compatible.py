@@ -129,6 +129,14 @@ _LLM_RETRY_BACKOFF_S = 0.5
 _PROPS_CTX_TTL_S = 120.0
 _props_ctx_cache: dict[str, tuple[float, int | None]] = {}
 _sampling_backends: dict[str, str] = {}
+# How runtime blocks reach the model, learned with the window from vLLM
+# ``/v1/models`` (``root`` = served weights). "append": a hybrid-attention model
+# whose vLLM prompt cache is reused only from the end of an earlier request and
+# whose template accepts a later system message (Inkling 2; owner, 2026-11-27).
+# Anything else keeps the single leading system message ("system_section").
+_prompt_layouts: dict[str, str] = {}
+_APPEND_LAYOUT_ROOT_MARKERS = ("inkling",)
+_PROMPT_LAYOUTS = frozenset({"append", "system_section"})
 _sampling_omissions: set[tuple[str, str, tuple[str, ...]]] = set()
 
 
@@ -925,6 +933,9 @@ def _models_context_window(cfg: OpenAICompatibleConfig) -> int | None:
         if isinstance(item, dict):
             if item.get("owned_by") == "vllm":
                 _sampling_backends[cfg.base_url] = "vllm"
+                served = str(item.get("root") or "").lower()
+                if any(marker in served for marker in _APPEND_LAYOUT_ROOT_MARKERS):
+                    _prompt_layouts[cfg.base_url] = "append"
             window = _positive_int(item.get("max_model_len"))
             if window:
                 windows[str(item.get("id") or "")] = window
@@ -954,6 +965,7 @@ def server_context_window(*, fresh: bool = False) -> int | None:
             return cached[1]
     value: int | None = None
     _sampling_backends.pop(cfg.base_url, None)
+    _prompt_layouts.pop(cfg.base_url, None)
     try:
         # base_url ends with /v1 (OpenAI-compat); /props lives at the server root.
         root = cfg.base_url[:-3].rstrip("/") if cfg.base_url.endswith("/v1") else cfg.base_url
@@ -979,3 +991,21 @@ def server_context_window(*, fresh: bool = False) -> int | None:
             value = None
     _props_ctx_cache[cfg.base_url] = (now, value)
     return value
+
+
+def server_prompt_layout() -> str:
+    """How runtime blocks reach the live model: ``system_section`` or ``append``.
+
+    ``LLAMA_SERVER_PROMPT_LAYOUT`` = append | system_section forces one (any
+    other value: auto). Auto uses what the TTL-cached window probe learned from
+    vLLM ``/v1/models``; an unreachable server, llama.cpp or an unknown model
+    keep ``system_section`` — today's request.
+    """
+    forced = _env_value("LLAMA_SERVER_PROMPT_LAYOUT").strip().lower()
+    if forced in _PROMPT_LAYOUTS:
+        return forced
+    cfg = local_llm_config()
+    if not cfg.enabled:
+        return "system_section"
+    server_context_window()
+    return _prompt_layouts.get(cfg.base_url, "system_section")

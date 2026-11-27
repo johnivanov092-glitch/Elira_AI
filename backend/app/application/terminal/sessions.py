@@ -11,11 +11,13 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
 import uuid
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from pathlib import Path
 from typing import Any
 
@@ -35,10 +37,30 @@ _ENABLE_CTRL_C = (
     "public static extern bool SetConsoleCtrlHandler(System.IntPtr handler, bool add);' | Out-Null;"
     "[Elira.ConsoleCtrl]::SetConsoleCtrlHandler([System.IntPtr]::Zero, $false) | Out-Null;"
 )
+# Save the shared tab's own environment. The next prompt samples the real
+# command status before restoring it, even after a pipeline error or Ctrl+C.
+_POWERSHELL_TEST_ENV = (
+    "$global:__EliraTestEnv=$null;"
+    "function global:__EliraBeginTest([hashtable]$vars){"
+    "$global:__EliraTestEnv=@{};"
+    "foreach($k in $vars.Keys){"
+    "$old=[Environment]::GetEnvironmentVariable($k);$v=$vars[$k];"
+    "if($k -eq 'NODE_OPTIONS' -and $old){$v=$v+' '+$old};"
+    "$global:__EliraTestEnv[$k]=@($old,$v);"
+    "[Environment]::SetEnvironmentVariable($k,$v)}};"
+)
+_POWERSHELL_RESTORE_TEST_ENV = (
+    "if($global:__EliraTestEnv){foreach($k in $global:__EliraTestEnv.Keys){"
+    "$pair=$global:__EliraTestEnv[$k];"
+    "if([Environment]::GetEnvironmentVariable($k) -ceq $pair[1]){"
+    "if($null -eq $pair[0]){Remove-Item -LiteralPath ('Env:'+$k) -ErrorAction SilentlyContinue}"
+    "else{[Environment]::SetEnvironmentVariable($k,$pair[0])}}};"
+    "$global:__EliraTestEnv=$null};"
+)
 _POWERSHELL_INIT = (
-    _ENABLE_CTRL_C + "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
+    _ENABLE_CTRL_C + _POWERSHELL_TEST_ENV + "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
     "function global:prompt { $c = if ($?) { 0 } else { 1 }; "
-    "\"$([char]27)]133;D;$c$([char]7)$([char]27)]133;A$([char]7)"
+    + _POWERSHELL_RESTORE_TEST_ENV + "\"$([char]27)]133;D;$c$([char]7)$([char]27)]133;A$([char]7)"
     "PS $($executionContext.SessionState.Path.CurrentLocation)> \" }"
 )
 
@@ -122,6 +144,7 @@ class TerminalSession:
         self._log: deque[tuple[int, str]] = deque(maxlen=_LOG_BLOCKS)
         self._log_seq = 0
         self._agent_seen = 0  # the last block Elira was shown
+        self._agent_command: tuple[str, str, Future[dict[str, Any]], Path | None] | None = None
         self._busy = False  # a command was entered and its prompt has not come back
         self._listeners: list[Callable[[str | None], None]] = []
         self._carry = ""  # an unfinished OSC held for the next read
@@ -297,6 +320,82 @@ class TerminalSession:
             self._screen.resize(rows, cols)
         self._proc.setwinsize(rows, cols)
 
+    def observe_command(self, command: str, run_id: str, should_stop: Callable[[], bool],
+                        wait_seconds: float) -> dict[str, Any] | None:
+        """Keep a single command attached to its tab while the model inspects progress."""
+        from app.application.code_agent.tools._node_test_progress import read_test_progress
+        from app.application.code_agent.tools._test_receipt import may_run_tests
+
+        with self._lock:
+            pending = self._agent_command
+            if command:
+                if pending and not pending[2].done():
+                    return {"ok": False, "error": "terminal_busy",
+                            "text": "Во вкладке выполняется команда. " + self.read_locked(15)}
+                result = Future()
+                events = None
+                if self.profile in {"powershell", "pwsh"} and may_run_tests(command, Path(self.cwd)):
+                    try:
+                        events = Path(tempfile.mkdtemp(prefix="elira-terminal-test-")) / "events.jsonl"
+                    except OSError:
+                        pass  # Observation failure must not prevent the user's command.
+                pending = (run_id, command, result, events)
+                self._agent_command = pending
+
+                def execute():
+                    try:
+                        outcome = (self._run_observed_test(command, should_stop, events) if events
+                                   else self.run(command, should_stop))
+                        result.set_result(outcome)
+                    except Exception as exc:
+                        result.set_exception(exc)
+
+                threading.Thread(target=execute, daemon=True).start()
+            elif pending is None or pending[0] != run_id:
+                return None
+            _, original, future, events = pending
+        try:
+            outcome = future.result(timeout=wait_seconds if command else 0)
+        except FutureTimeoutError:
+            if future.done() and future.exception() is not None:
+                raise
+            progress = read_test_progress(events) if events else {}
+            return {"ok": True, "status": "running", "command": original, "text": self.read(30),
+                    **({"test_progress": progress} if progress else {})}
+        with self._lock:
+            if self._agent_command is pending:
+                self._agent_command = None
+        return {**outcome, "command": original,
+                "status": "completed" if outcome.get("ok") else "failed"}
+
+    def _run_observed_test(self, command: str, should_stop: Callable[[], bool], events: Path) -> dict[str, Any]:
+        from app.application.code_agent.tools._test_receipt import read_test_progress, remove_test_events, runner_env
+        from app.application.code_agent.tools._test_process_exit import TestExitObserver
+
+        observer = TestExitObserver(events, owner_pid=self._proc.pid)
+        try:
+            variables = runner_env({}, events)
+            # The absolute hook path can contain spaces or PowerShell metacharacters.
+            assignments = ";".join(k + "='" + v.replace("'", "''") + "'" for k, v in variables.items())
+            observer.start()
+            outcome = self.run(f"__EliraBeginTest @{{{assignments}}}; {command}", should_stop)
+            progress = read_test_progress(events)
+            if progress:
+                outcome["test_progress"] = progress
+            if outcome.get("exit_code") is not None and not outcome.get("error"):
+                evidence = observer.finish(outcome["exit_code"])
+                if evidence:
+                    outcome.update(evidence)
+                    outcome["ok"] = evidence["exit_code"] == 0 and evidence["test_exit_code"] is not None
+            return outcome
+        finally:
+            observer.close()
+            remove_test_events(events)
+            try:
+                events.parent.rmdir()
+            except OSError:
+                pass
+
     def run(self, command: str, should_stop: Callable[[], bool] = lambda: False) -> dict[str, Any]:
         """Type a command, wait for the next prompt, return what it printed."""
         with self._lock:
@@ -319,7 +418,10 @@ class TerminalSession:
             while self._prompts <= before and self._alive:
                 if not stopped and should_stop():
                     stopped = True
-                    self._proc.write("\x03")
+                    # In Win32 input mode a bare ETX can leave a literal key
+                    # in the next prompt on a non-Latin keyboard layout.
+                    ctrl_c = "\x1b[0;0;3;1;8;1_\x1b[0;0;3;0;8;1_"
+                    self._proc.write(ctrl_c if self._win32_input else "\x03")
                     if not self._lock.wait_for(lambda: self._prompts > before or not self._alive, timeout=2):
                         # ^C did not reach the program (console mode, or it ignores ^C):
                         # end what the shell started; the shell itself stays.
