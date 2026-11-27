@@ -391,10 +391,13 @@ class BackgroundJobLifecycleTest(unittest.TestCase):
     def test_windows_job_worker_detaches_from_backend_console_and_job(self):
         if _run.os.name != "nt":
             self.skipTest("Windows process flags only")
-        flags = _run._job_process_group_kwargs()["creationflags"]
-        self.assertTrue(flags & subprocess.CREATE_NEW_PROCESS_GROUP)
-        self.assertTrue(flags & subprocess.DETACHED_PROCESS)
-        self.assertTrue(flags & _run._WINDOWS_CREATE_BREAKAWAY_FROM_JOB)
+        for breakaway in (True, False):
+            with self.subTest(breakaway=breakaway):
+                flags = _run._job_process_group_kwargs(allow_breakaway=breakaway)["creationflags"]
+                self.assertTrue(flags & subprocess.CREATE_NEW_PROCESS_GROUP)
+                self.assertTrue(flags & subprocess.CREATE_NO_WINDOW)
+                self.assertFalse(flags & subprocess.DETACHED_PROCESS)
+                self.assertEqual(bool(flags & _run._WINDOWS_CREATE_BREAKAWAY_FROM_JOB), breakaway)
 
     def test_completed_job_keeps_status_and_final_output_until_cleanup(self):
         command = (

@@ -155,6 +155,7 @@ def _run_git(repo: Path, *args: str, timeout: float = 30.0) -> subprocess.Comple
     try:
         return subprocess.run(
             ["git", "-C", str(repo), *args],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=timeout,

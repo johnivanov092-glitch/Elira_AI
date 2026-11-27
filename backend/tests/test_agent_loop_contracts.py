@@ -42,6 +42,64 @@ def call(name, **arguments):
     return {"function": {"name": name, "arguments": arguments}}
 
 
+@pytest.mark.parametrize("provider,repeat", [("ssh_run", True), ("ssh_run_ps", False), ("lab__wait", False)])
+def test_long_provider_returns_control_and_preserves_its_original_receipt(tmp_path, monkeypatch, provider, repeat):
+    from app.application.agent_kernel.runtime_context import provider_stage
+    from app.application.code_agent import tool_execution
+
+    release = threading.Event()
+    dispatches = []
+    (tmp_path / "reason.txt").write_text("waiting for stage 2", encoding="utf-8")
+    monkeypatch.setattr(tool_execution, "PROVIDER_REVIEW_SECONDS", 0.04)
+    monkeypatch.setattr(tool_execution, "_LLM_HEARTBEAT_EVERY", 0.03)
+    real_dispatch = agent_loop.ToolRegistry.dispatch_raw
+
+    def dispatch(registry, name, args):
+        if name != provider:
+            return real_dispatch(registry, name, args)
+        dispatches.append(dict(args))
+        provider_stage("fixture waiting for stage 2")
+        assert release.wait(12)
+        return {"ok": False, "text": "provider-final-17", "exit_code": 17}
+
+    monkeypatch.setattr(agent_loop.ToolRegistry, "dispatch_raw", dispatch)
+    command = call(provider, **({"host": "fixture", "command": "example"} if provider == "ssh_run"
+                               else {"script": "fixture"} if provider == "ssh_run_ps" else {}))
+    replies = 0
+
+    def chat(**kwargs):
+        nonlocal replies
+        replies += 1
+        messages = str(kwargs["messages"])
+        if replies == 1:
+            return response(calls=[command])
+        if replies == 2:
+            assert "fixture waiting for stage 2" in messages and "provider-final-17" not in messages
+            assert any(s["function"]["name"] == "observe_tool_call" for s in kwargs["tools"])
+            return response(calls=[call("read_file", path="reason.txt")])
+        if replies == 3:
+            assert "waiting for stage 2" in messages
+            release.set()
+            if provider == "lab__wait":
+                return response("Преждевременный ответ.")
+            return response(calls=[command if repeat else call("observe_tool_call")])
+        assert replies == 4 and "provider-final-17" in messages
+        return response("Провайдер завершился с кодом 17.")
+
+    try:
+        events = list(agent_loop.stream_code_agent(
+            user_message="Выполни проверку.", project_root=tmp_path, chat_fn=chat,
+            base_tools=["read_file"], auto_remember=False, permission_mode="bypass",
+        ))
+    finally:
+        release.set()
+    receipts = [e for e in events if e["type"] == "tool_call"]
+    assert len(dispatches) == 1
+    assert [(e["tool"], e.get("status"), e.get("exit_code")) for e in receipts] == [
+        (provider, "running", None), ("read_file", None, None), (provider, None, 17)]
+    assert receipts[-1]["ok"] is False and events[-1]["stop_reason"] == "answer"
+
+
 # Fresh reads do not consume a repeat budget. Proven stale pages recover
 # after five duplicates; Web tools keep their separate repeat policy.
 

@@ -1,7 +1,7 @@
 @echo off
 REM ═══════════════════════════════════════════════════
 REM Elira Build — собирает .exe установщик
-REM Запускай scripts\build_exe.bat
+REM Запускай из корня проекта
 REM ═══════════════════════════════════════════════════
 
 echo.
@@ -14,7 +14,7 @@ echo     - Rust (rustup.rs)
 echo     - npm install выполнен
 echo.
 
-cd /d "%~dp0.."
+cd /d "%~dp0"
 
 echo [1/3] Установка зависимостей...
 call npm install

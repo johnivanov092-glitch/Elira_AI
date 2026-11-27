@@ -486,8 +486,14 @@ class McpHttpClient:
             _guard_url(url, allow_insecure_http=self._allow_insecure_http, allow_private_address=self._allow_private_address)
             request = client.build_request(
                 "POST", url, content=body, headers=self._wire_headers(),
-                timeout=httpx.Timeout(timeout, connect=DEFAULT_CONNECT_TIMEOUT),
+                # An accepted tool call may be silent until its final reply.
+                # Connection, write, pool and control requests keep their budgets.
+                timeout=httpx.Timeout(timeout, connect=DEFAULT_CONNECT_TIMEOUT,
+                                      read=None if payload.get("method") == "tools/call" else timeout),
             )
+            if payload.get("method") == "tools/call":
+                from app.application.agent_kernel.runtime_context import provider_stage
+                provider_stage(f"MCP HTTP: запрос {payload['id']}, ожидание заголовков ответа.")
             resp = client.send(request, stream=True)
             try:
                 if resp.is_redirect:
@@ -502,6 +508,8 @@ class McpHttpClient:
                         raise McpSecurityError("cross-origin MCP redirect refused: credentials and request body must stay on the configured origin")
                     url = target
                     continue
+                if payload.get("method") == "tools/call":
+                    provider_stage(f"MCP HTTP: заголовки ответа {resp.status_code} получены, чтение результата.")
                 return self._handle_response(resp, expect_response=expect_response)
             finally:
                 resp.close()
