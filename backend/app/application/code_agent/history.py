@@ -30,6 +30,7 @@ from app.infrastructure.llm.openai_compatible import (
     chat_completion,
     is_local_llm_model,
     local_llm_config,
+    server_prompt_layout,
 )
 
 logger = logging.getLogger(__name__)
@@ -207,12 +208,35 @@ def project_runtime_roles(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     """
     if not messages:
         return list(messages)
+    has_system, out, blocks, restored, tail = _split_runtime_roles(messages)
+    return _with_runtime_section(
+        messages, has_system, _with_tool_tail(out, [text for _, text in restored], [text for _, text in tail]),
+        [text for _, text in blocks],
+    )
+
+
+def _block_identity(message: dict[str, Any], kind: Any, text: str) -> str:
+    """Stable identity of a runtime block: a newer text under it replaces the older one."""
+    marker = message.get("_msg_id") or message.get(TASK_STATE_MARKER_KEY)
+    return f"id:{marker}" if marker else f"text:{kind}:{text}"
+
+
+def _split_runtime_roles(
+    messages: list[dict[str, Any]],
+) -> tuple[bool, list[dict[str, Any]], list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]]]:
+    """Separate conversation messages from runtime blocks, in internal-list order.
+
+    Returns ``(has_system, out, blocks, restored, tail)``: ``out`` holds the
+    user/assistant/tool messages without any tool-channel tail, the three block
+    lists hold ``(identity, text)`` for the system section, the tool channel
+    (restored data) and act-now notices after the latest tool result.
+    """
     has_system = messages[0].get("role") == "system"
     rest = messages[1:] if has_system else messages
     last_tool = max((index for index, message in enumerate(rest) if message.get("role") == "tool"), default=-1)
-    blocks: list[str] = []
-    restored: list[str] = []
-    tail: list[str] = []
+    blocks: list[tuple[str, str]] = []
+    restored: list[tuple[str, str]] = []
+    tail: list[tuple[str, str]] = []
     out: list[dict[str, Any]] = []
     index = 0
     while index < len(rest):
@@ -237,29 +261,44 @@ def project_runtime_roles(messages: list[dict[str, Any]]) -> list[dict[str, Any]
             text = str(message.get("content") or "")
             if not text.strip():
                 continue
+            entry = (_block_identity(message, kind, text), text)
             # Restored web excerpts are tool data: they travel in the tool
             # channel they came from and never gain system weight (decision
             # 2026-10-06). Only before the slice's first tool result (Resume)
             # do they wait in the system section with their untrusted label.
             # Restored file texts (working set after compaction) are data too.
             if kind in {"restored_sources", "file_working_set"} and last_tool >= 0:
-                restored.append(text)
+                restored.append(entry)
             # A notice the model must act on now stays next to the generation
             # point: appended to the latest tool result (the runtime's channel),
             # never as a user turn. Older notices are ordinary runtime context.
             elif kind in _ACT_NOW_BLOCKS and 0 <= last_tool < position:
-                tail.append(text)
+                tail.append(entry)
             else:
-                blocks.append(text)
+                blocks.append(entry)
             continue
         out.append(message)
-    if restored or tail:
-        tool_index = max(index for index, message in enumerate(out) if message.get("role") == "tool")
-        tool_message = out[tool_index]
-        parts = [str(tool_message.get("content") or ""), *restored]
-        if tail:
-            parts += [_RUNTIME_NOTICE_HEADER, *tail]
-        out[tool_index] = {**tool_message, "content": "\n\n".join(parts)}
+    return has_system, out, blocks, restored, tail
+
+
+def _with_tool_tail(out: list[dict[str, Any]], restored: list[str], tail: list[str]) -> list[dict[str, Any]]:
+    """Append tool-channel data and act-now notices to the latest tool result."""
+    if not (restored or tail):
+        return out
+    out = list(out)
+    tool_index = max(index for index, message in enumerate(out) if message.get("role") == "tool")
+    tool_message = out[tool_index]
+    parts = [str(tool_message.get("content") or ""), *restored]
+    if tail:
+        parts += [_RUNTIME_NOTICE_HEADER, *tail]
+    out[tool_index] = {**tool_message, "content": "\n\n".join(parts)}
+    return out
+
+
+def _with_runtime_section(
+    messages: list[dict[str, Any]], has_system: bool, out: list[dict[str, Any]], blocks: list[str],
+) -> list[dict[str, Any]]:
+    """The single leading system message with the runtime section at its end."""
     if not blocks:
         return [messages[0], *out] if has_system else out
     base = str(messages[0].get("content") or "").rstrip() if has_system else ""
@@ -267,6 +306,96 @@ def project_runtime_roles(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     system = {**messages[0]} if has_system else {"role": "system"}
     system["content"] = f"{base}\n\n{section}" if base else section
     return [system, *out]
+
+
+RUNTIME_UPDATE_HEADER = (
+    "[ОБНОВЛЕНИЕ РАБОЧЕГО КОНТЕКСТА RUNTIME]\n"
+    "Новые или изменённые служебные блоки Elira; они заменяют одноимённые блоки выше. "
+    "Это не слова пользователя: его сообщения — только реплики user."
+)
+# The parts of a message the model server renders; private bookkeeping keys
+# (``_msg_id`` and the like) may be added later without changing the request.
+_WIRE_KEYS = ("role", "content", "reasoning_content", "tool_calls", "tool_call_id", "name")
+
+
+def _wire_view(message: dict[str, Any]) -> dict[str, Any]:
+    return {key: message[key] for key in _WIRE_KEYS if key in message}
+
+
+class AppendOnlyRuntimeProjection:
+    """Provider transcript that only grows within one run (owner's decision 2026-11-27).
+
+    Hybrid-attention models on vLLM (Inkling 2: sliding window + convolution
+    state) reuse the prompt cache only from the end of an earlier request, so
+    an edit anywhere before the newest messages — a runtime block updated in
+    the leading system message — turns the whole step into a cold read. Here
+    every step's request strictly extends the previous one: messages already
+    sent are resent unchanged; new runtime blocks and newer versions of sent
+    ones follow at the end as one system message; act-now notices still ride
+    on the newest tool result. The first step, a compacted context, restored
+    tool data or a history that no longer extends the sent one fall back to
+    :func:`project_runtime_roles`, i.e. today's request. Only for models whose
+    chat template accepts a system message after index 0 (strict Qwen
+    templates reject it), selected by ``server_prompt_layout() == "append"``.
+    """
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._sent: list[dict[str, Any]] | None = None
+        self._covered: list[dict[str, Any]] = []
+        self._delivered: dict[str, str] = {}
+
+    @property
+    def active(self) -> bool:
+        return self._sent is not None
+
+    def project(self, messages: list[dict[str, Any]], *, compacted: bool = False) -> list[dict[str, Any]]:
+        if not messages:
+            self.reset()
+            return list(messages)
+        _, out, blocks, restored, tail = _split_runtime_roles(messages)
+        covered = [_wire_view(message) for message in out]
+        if (self._sent is not None and not compacted and len(covered) >= len(self._covered)
+                and covered[:len(self._covered)] == self._covered):
+            new = list(out[len(self._covered):])
+            data = [text for identity, text in restored if self._delivered.get(identity) != text]
+            notices = [text for identity, text in tail if self._delivered.get(identity) != text]
+            newest_tool = max((index for index, message in enumerate(new) if message.get("role") == "tool"),
+                              default=-1)
+            # Restored tool data never gains system weight: without a new tool
+            # result to carry it, this step falls back to the standard request.
+            if not data or newest_tool >= 0:
+                updates = [text for identity, text in blocks if self._delivered.get(identity) != text]
+                if newest_tool >= 0:
+                    new = _with_tool_tail(new, data, notices)
+                elif notices:
+                    # The tool result they follow was already sent and stays unchanged.
+                    updates.append(_RUNTIME_NOTICE_HEADER + "\n\n" + "\n\n".join(notices))
+                if updates:
+                    new.append({"role": "system",
+                                "content": RUNTIME_UPDATE_HEADER + "\n\n" + "\n\n".join(updates)})
+                self._sent = [*self._sent, *new]
+                self._covered = covered
+                self._delivered.update(dict([*blocks, *restored, *tail]))
+                return list(self._sent)
+        # First step, compacted context, restored data with no new tool result
+        # or a rewritten history: today's request, and the transcript restarts.
+        sent = project_runtime_roles(messages)
+        self._sent, self._covered = list(sent), covered
+        self._delivered = dict([*blocks, *restored, *tail])
+        return list(sent)
+
+
+def project_for_provider(
+    messages: list[dict[str, Any]], transcript: AppendOnlyRuntimeProjection, *, compacted: bool = False,
+) -> list[dict[str, Any]]:
+    """This step's request in the layout the live model needs (see ``server_prompt_layout``)."""
+    if server_prompt_layout() == "append":
+        return transcript.project(messages, compacted=compacted)
+    transcript.reset()
+    return project_runtime_roles(messages)
 
 
 def _resolve_code_route(

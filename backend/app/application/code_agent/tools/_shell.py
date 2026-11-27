@@ -58,8 +58,7 @@ def _new_process_group_kwargs() -> dict[str, Any]:
     POSIX) take down the whole tree — which is what makes Stop actually work.
     """
     if _IS_WINDOWS:
-        # CREATE_NEW_PROCESS_GROUP so the cmd.exe + its children form a group.
-        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
     return {"start_new_session": True}
 
 
@@ -79,6 +78,7 @@ def _kill_proc_tree(proc: subprocess.Popen) -> None:
                 ["taskkill", "/F", "/T", "/PID", str(pid)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
                 timeout=10,
             )
             if result.returncode == 0:
@@ -149,6 +149,8 @@ def register_run_process(proc: subprocess.Popen) -> str:
     """Register any tool-owned subprocess so Workflow Stop can kill its tree."""
     run_id = get_current_run_id()
     _register_shell_proc(run_id, proc)
+    from app.application.agent_kernel.runtime_context import provider_stage
+    provider_stage(f"Процесс транспорта запущен, локальный PID {proc.pid}.")
     return run_id
 
 

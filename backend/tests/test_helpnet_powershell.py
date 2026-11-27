@@ -94,6 +94,25 @@ def _ssh_answer(monkeypatch, returncode, stdout=b"", stderr=b""):
     monkeypatch.setattr(helpnet_mcp.subprocess, "Popen", lambda *a, **k: proc)
 
 
+@pytest.mark.parametrize("deadline", [None, 2])
+def test_powershell_wait_budget_is_explicit(devices, monkeypatch, tmp_path, deadline):
+    _keys(tmp_path, monkeypatch)
+    target = support.target(DEVICE)
+    budgets = []
+
+    def execute(device, destination, argv, *, timeout):
+        assert device == DEVICE and destination == target
+        budgets.append(timeout)
+        return {"hostname": target["hostname"], "output": "done", "exit_code": 0}
+
+    monkeypatch.setattr(helpnet_mcp, "_execute", execute)
+    args = {"script": "hostname"}
+    if deadline is not None:
+        args["timeout"] = deadline
+    assert helpnet_mcp.probe(DEVICE, "powershell", args)["output"] == "done"
+    assert budgets == [deadline]
+
+
 # T1
 @pytest.mark.skipif(os.name != "nt", reason="the worker's stdin falls back to the Windows ANSI code page")
 @pytest.mark.parametrize("stdio_encoding", [None, "cp1252"])  # cp1252: the ANSI page of an English Windows

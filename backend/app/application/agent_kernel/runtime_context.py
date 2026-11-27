@@ -1,9 +1,25 @@
 """Trusted per-call metadata, separate from model supplied tool arguments."""
 from contextlib import contextmanager
 from contextvars import ContextVar
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 
 _CURRENT: ContextVar[Mapping[str, str]] = ContextVar("tool_runtime_context", default={})
+_PROGRESS: ContextVar[Callable[[str], None] | None] = ContextVar("provider_progress", default=None)
+
+
+@contextmanager
+def observe_provider_progress(report: Callable[[str], None]) -> Iterator[None]:
+    token = _PROGRESS.set(report)
+    try:
+        yield
+    finally:
+        _PROGRESS.reset(token)
+
+
+def provider_stage(stage: str) -> None:
+    report = _PROGRESS.get()
+    if report is not None:
+        report(stage)
 
 # Tools that do the work itself: run a command or change a file.
 WORK_TOOLS = frozenset({"run_bash", "run_server", "write_file", "edit_file"})

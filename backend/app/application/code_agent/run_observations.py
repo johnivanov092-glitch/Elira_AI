@@ -24,6 +24,12 @@ def _record_criterion_verdict(criteria, name: str, args: dict, tool_meta: dict,
     """
     if not criteria.items:
         return False
+    if (name == "run_bash" and tool_meta.get("status")
+            and tool_meta.get("exit_code") is None):
+        return False
+    if tool_meta.get("completed_shell") and name in {"run_bash", "run_server"}:
+        return criteria.record(tool_name="run_bash", args={"command": tool_meta.get("command")},
+                               ok=tool_ok, evidence=text_result, meta=tool_meta, auto=auto)
     if tool_meta.get("verifier"):
         return criteria.record(tool_name=name, args=args, ok=tool_ok,
                                evidence=str(tool_meta.get("evidence") or ""),

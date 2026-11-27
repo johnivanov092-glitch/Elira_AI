@@ -117,6 +117,17 @@ def _qwen_generation_options(reasoning_effort: str) -> dict[str, Any]:
     }
 
 
+def _generation_options(reasoning_effort: str, *, inkling: bool) -> dict[str, Any]:
+    if not inkling:
+        return _qwen_generation_options(reasoning_effort)
+    # Paiton applies the pinned Inkling checkpoint's generation_config.json.
+    effort = _normalize_reasoning_effort(reasoning_effort)
+    return {
+        "reasoning_effort": effort,
+        "chat_template_kwargs": {"reasoning_effort": effort},
+    }
+
+
 def _chat_events(
     *,
     chat_fn: Callable[..., dict[str, Any]],
