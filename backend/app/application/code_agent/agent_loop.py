@@ -225,6 +225,7 @@ def _stream_code_agent_core(
     read_only: bool = False,
     _server_history: list[dict[str, Any]] | None = None,
     _history_checkpoint: Callable[..., None] | None = None,
+    _provider_transcript: dict[str, Any] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Stream the agent loop as events.
 
@@ -355,8 +356,10 @@ def _stream_code_agent_core(
         turn_context = TurnContext(messages=initial_turn.messages, raw_user_message=raw_user_message,
                                    root=root, working_dir=working_dir, run_id=rid)
         # What this run already sent the model, for servers that need each
-        # step's request to extend the previous one (layout "append").
-        runtime_transcript = AppendOnlyRuntimeProjection()
+        # step's request to extend the previous one (layout "append"). A reply
+        # that continues an earlier run's history starts from that run's final
+        # request (owner's request 2026-11-28); a mismatch falls back inside.
+        runtime_transcript = AppendOnlyRuntimeProjection.from_state(_provider_transcript)
         # Addresses the user wrote are real by definition; web_fetch opens them
         # without a prior search. Trusted runtime input, never model arguments.
         from app.application.code_agent.tools._web import user_message_urls
@@ -1115,7 +1118,8 @@ def _stream_code_agent_core(
                 if isinstance(final_reasoning, str) and final_reasoning:
                     final_message["reasoning_content"] = final_reasoning
                 if _history_checkpoint:
-                    _history_checkpoint([*turn_context.messages, final_message], final_text=final_text)
+                    _history_checkpoint([*turn_context.messages, final_message], final_text=final_text,
+                                        provider_transcript=runtime_transcript.export_state())
                 if status_report:
                     yield {"type": "step_note", "step": step, "note_id": uuid.uuid4().hex, "text": status_report}
                 yield {
@@ -1804,6 +1808,14 @@ def stream_code_agent(
             # A PC chat's history is the server's own sliding window of that chat, not a client transcript.
             windowed=bool(support_device),
         )
+    # The earlier run's final request, when this reply continues its exact history
+    # (a PC chat's sliding window never extends it).
+    provider_transcript = None
+    if not resume and history_run_id and session_id and _server_history is not None and not support_device:
+        try:
+            provider_transcript = RunJournal.load(history_run_id).load_provider_transcript()
+        except (OSError, ValueError, TypeError) as exc:
+            logger.info("provider transcript of %s unavailable: %s", history_run_id, exc)
     read_only = bool(read_only or resume and (journal.state.get("request") or {}).get("read_only"))
     persistence_policy = (
         persistence_policy_from_state(journal.state) if resume else task_persistence_policy(
@@ -1886,9 +1898,12 @@ def stream_code_agent(
             journal.append_event({"type": "compaction_audit", **payload})
 
         def history_checkpoint(messages: list[dict[str, Any]], **kwargs: Any) -> None:
+            final_transcript = kwargs.pop("provider_transcript", None)
             try:
                 journal.checkpoint_model_history(messages, represented_workflow_ids=_history_workflow_input_ids,
                                                  visible_request=_visible_request, **kwargs)
+                if kwargs.get("final_text") is not None and session_id and not support_device:
+                    journal.checkpoint_provider_transcript(final_transcript)
             except (OSError, ValueError, TypeError) as exc:
                 logger.warning("model history checkpoint unavailable for %s: %s", rid, exc)
 
@@ -1923,6 +1938,7 @@ def stream_code_agent(
             read_only=read_only,
             _server_history=_server_history,
             _history_checkpoint=history_checkpoint,
+            _provider_transcript=provider_transcript,
         )
         for raw_event in core_stream:
             # Display/persistence only: keep canonical tool output and approval

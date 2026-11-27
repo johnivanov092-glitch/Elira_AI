@@ -175,6 +175,7 @@ class RunJournal:
         self.events_path = self.run_dir / "events.jsonl"
         self.state_path = self.run_dir / "state.json"
         self.model_history_path = self.run_dir / "model-history.json"
+        self.provider_transcript_path = self.run_dir / "provider-transcript.json"
         self.commands_path = self.run_dir / "logs" / "commands.jsonl"
         self.health_path = self.run_dir / "health.json"
         self.lock_path = self.run_dir / "run.lock"
@@ -329,6 +330,59 @@ class RunJournal:
             self._state.pop("model_history_pending", None)
         self._state.pop("model_history_error", None)
         self._write_state()
+
+    def checkpoint_provider_transcript(self, transcript: dict[str, Any] | None) -> None:
+        """What the run last sent the model, so the chat's next reply can extend it (layout "append").
+
+        Written after the final model-history checkpoint and bound to its checksum:
+        the next reply continues it only while that history is the one it extends.
+        A transcript changed by redaction cannot reproduce the original request.
+        """
+        path = self.provider_transcript_path
+        history_sha = (self._state.get("model_history") or {}).get("sha256")
+        if (not transcript or not history_sha or self._state.get("model_history_error")
+                or self._state.get("model_history_pending")):
+            path.unlink(missing_ok=True)
+            return
+        payload = {"schema": 1, "run_id": self.run_id, "model_history_sha256": history_sha,
+                   "transcript": transcript}
+        if _clean(payload, bound_strings=False) != payload:
+            path.unlink(missing_ok=True)
+            return
+        if len(json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")) + 100 > _MAX_MODEL_HISTORY_BYTES:
+            logger.info("provider transcript exceeds size cap for %s; next reply rebuilds its request", self.run_id)
+            path.unlink(missing_ok=True)
+            return
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        payload["sha256"] = hashlib.sha256(encoded).hexdigest()
+        try:
+            _atomic_json(path, payload, clean_payload=False)
+        except OSError:
+            logger.warning("provider transcript unavailable for %s", self.run_id, exc_info=True)
+
+    def load_provider_transcript(self) -> dict[str, Any] | None:
+        """The transcript of this run's final request, or None (absent, damaged, or a newer history)."""
+        path = self.provider_transcript_path
+        history_sha = (self._state.get("model_history") or {}).get("sha256")
+        if not history_sha or self._state.get("model_history_error") or self._state.get("model_history_pending"):
+            return None
+        try:
+            if not path.is_file() or path.stat().st_size > _MAX_MODEL_HISTORY_BYTES + 1024:
+                return None
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict) or payload.get("schema") != 1 or payload.get("run_id") != self.run_id:
+                return None
+            digest = payload.pop("sha256", None)
+            encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            if digest != hashlib.sha256(encoded).hexdigest():
+                return None
+            if payload.get("model_history_sha256") != history_sha:
+                return None
+            transcript = payload.get("transcript")
+            return transcript if isinstance(transcript, dict) else None
+        except (OSError, ValueError, TypeError):
+            logger.info("provider transcript of %s unreadable; next reply rebuilds its request", self.run_id)
+            return None
 
     def load_model_history(self) -> dict[str, Any]:
         """Read a bounded, checksummed server snapshot; old journals use fallback."""

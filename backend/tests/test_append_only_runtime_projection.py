@@ -151,6 +151,167 @@ class AppendOnlyProjectionTest(unittest.TestCase):
         self.assertIn(RUNTIME_SECTION_HEADER, projected[0]["content"])
 
 
+FINAL = {"role": "assistant", "content": "Готово: сумма 42."}
+NEXT = {"role": "user", "content": "мало данных"}
+
+
+def _finished_run() -> tuple[list[dict], dict]:
+    """A run of two steps (a pinned block arrives at step 2) and its exported final transcript."""
+    transcript = AppendOnlyRuntimeProjection()
+    transcript.project(_step1())
+    transcript.project([*_step1(), *_call("c1"),
+                        _block("[Рабочее напоминание Elira] Проверь навыки.", "elira-skill-reminder", "pinned")])
+    return transcript._sent, transcript.export_state()
+
+
+def _next_reply(contract: str = "мало данных", system: dict = SYSTEM) -> list[dict]:
+    """The next run's step 1: the earlier history, this reply's own blocks, the new user text."""
+    return [system, USER, *_call("c1"), FINAL, _contract(contract),
+            _block("[Инструкции текущей задачи]\nРаботай.", "run2:guidance:1"), NEXT]
+
+
+class NextReplyContinuesTranscriptTest(unittest.TestCase):
+    """Owner's request 2026-11-28: a new reply extends the previous run's request too."""
+
+    def test_next_reply_extends_the_previous_runs_final_request(self):
+        earlier, state = _finished_run()
+        projected = AppendOnlyRuntimeProjection.from_state(state).project(_next_reply())
+        self.assertEqual(projected[:len(earlier)], [history_mod._wire_view(m) for m in earlier])
+        self.assertEqual([m["role"] for m in projected[len(earlier):]], ["assistant", "system", "user"])
+        update = projected[-2]["content"]
+        self.assertTrue(update.startswith(RUNTIME_UPDATE_HEADER))
+        self.assertIn("мало данных", update)
+        self.assertIn(history_mod._NEW_REPLY_NOTICE, update)
+        self.assertIn("[Инструкции текущей задачи]", update)
+        self.assertNotIn("Работай.", update)
+        self.assertEqual(projected[-1], NEXT)
+
+    def test_base_text_is_never_persisted_and_prefix_round_trips(self):
+        import json
+
+        base_marker = "synthetic private base only for this test"
+        system = {"role": "system", "content": base_marker + " \n"}
+        for old_blocks in ([], [_contract("old")]):
+            with self.subTest(with_runtime=bool(old_blocks)):
+                transcript = AppendOnlyRuntimeProjection()
+                earlier = transcript.project([system, USER, *old_blocks])
+                saved = transcript.export_state()
+                encoded = json.dumps(saved, ensure_ascii=False)
+                self.assertNotIn(base_marker, encoded)
+                later = AppendOnlyRuntimeProjection.from_state(json.loads(encoded)).project(
+                    [system, USER, FINAL, NEXT]
+                )
+                self.assertEqual(later[:len(earlier)], [history_mod._wire_view(message) for message in earlier])
+                self.assertIn(history_mod._NEW_REPLY_NOTICE, later[-2]["content"])
+
+    def test_a_new_turn_reissues_current_guidance_after_an_intervening_change(self):
+        first = AppendOnlyRuntimeProjection()
+        first.project([SYSTEM, _block("[Guidance]\nRule A", "run1:guidance"), USER])
+        second = AppendOnlyRuntimeProjection.from_state(first.export_state())
+        second.project([SYSTEM, USER, FINAL, _block("[Guidance]\nRule B", "run2:guidance"), NEXT])
+        third = AppendOnlyRuntimeProjection.from_state(second.export_state()).project(
+            [SYSTEM, USER, FINAL, NEXT, FINAL, _block("[Guidance]\nRule A", "run3:guidance"), USER]
+        )
+        self.assertIn("Rule A", third[-2]["content"])
+        self.assertNotIn("Rule B", third[-2]["content"])
+
+    def test_new_turn_references_an_identical_unique_block_and_expires_removed_blocks(self):
+        first = AppendOnlyRuntimeProjection()
+        first.project([SYSTEM, USER, _block("[Guidance]\nKeep this instruction", "run1:guidance"),
+                       _block("[Obsolete]\nStop the previous job", "run1:obsolete")])
+        second = AppendOnlyRuntimeProjection.from_state(first.export_state()).project(
+            [SYSTEM, USER, FINAL, _block("[Guidance]\nKeep this instruction", "run2:guidance"), NEXT]
+        )
+        notice = second[-2]["content"]
+        self.assertIn(history_mod._NEW_REPLY_NOTICE, notice)
+        self.assertIn("[Guidance]", notice)
+        self.assertNotIn("Keep this instruction", notice)
+        self.assertNotIn("[Obsolete]", notice)
+
+    def test_single_run_keeps_frozen_base_and_original_update_order(self):
+        transcript = AppendOnlyRuntimeProjection()
+        first = transcript.project(_step1())
+        changed_leading_message = {"role": "system", "content": "Transient in-run system changes."}
+        second = transcript.project([changed_leading_message, *_step1()[1:], NEXT, _contract("next step")])
+        self.assertEqual(second[:len(first)], first)
+        self.assertEqual(second[-2], NEXT)
+        self.assertIn("next step", second[-1]["content"])
+
+    def test_changed_base_prompt_rebuilds_the_request(self):
+        _, state = _finished_run()
+        messages = _next_reply(system={"role": "system", "content": "Ты — Elira. Новый каталог навыков."})
+        self.assertEqual(AppendOnlyRuntimeProjection.from_state(state).project(messages),
+                         project_runtime_roles(messages))
+
+    def test_rewritten_history_rebuilds_the_request(self):
+        _, state = _finished_run()
+        messages = _next_reply()
+        messages[3] = {**messages[3], "content": "другой результат"}
+        self.assertEqual(AppendOnlyRuntimeProjection.from_state(state).project(messages),
+                         project_runtime_roles(messages))
+
+    def test_changed_reasoning_rebuilds_the_request(self):
+        earlier = AppendOnlyRuntimeProjection()
+        stored_answer = {**FINAL, "reasoning_content": "First reasoning"}
+        earlier.project([SYSTEM, USER, stored_answer, NEXT])
+        revised_answer = {**stored_answer, "reasoning_content": "Different reasoning"}
+        messages = [SYSTEM, USER, revised_answer, NEXT, FINAL, USER]
+        self.assertEqual(AppendOnlyRuntimeProjection.from_state(earlier.export_state()).project(messages),
+                         project_runtime_roles(messages))
+
+    def test_malformed_state_starts_fresh(self):
+        for state in (None, {}, {"version": 2}, {"version": 1, "base_sha256": "x", "sent": [], "covered": [],
+                                                  "delivered": []},
+                      {"version": 1, "base_sha256": "x", "sent": [{"role": "system"}], "covered": [],
+                       "delivered": {"a": "b"}}):
+            self.assertFalse(AppendOnlyRuntimeProjection.from_state(state).active, state)
+
+    def test_inactive_transcript_exports_nothing(self):
+        self.assertIsNone(AppendOnlyRuntimeProjection().export_state())
+
+
+class ProviderTranscriptJournalTest(unittest.TestCase):
+    def test_saved_transcript_is_bound_to_the_final_history(self):
+        import tempfile
+
+        from app.application.code_agent.run_journal import RunJournal
+
+        _, state = _finished_run()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = RunJournal("a" * 32, runs_root=Path(tmp))
+            journal.run_dir.mkdir(parents=True)
+            journal._state = {"model_history": {"schema": 1, "sha256": "f" * 64}}
+            journal.checkpoint_provider_transcript(state)
+            self.assertEqual(journal.load_provider_transcript(), state)
+            journal._state = {"model_history": {"schema": 1, "sha256": "e" * 64}}
+            self.assertIsNone(journal.load_provider_transcript())
+            journal.checkpoint_provider_transcript(None)
+            self.assertFalse(journal.provider_transcript_path.exists())
+
+    def test_transcript_altered_by_journal_redaction_is_never_replayed(self):
+        import tempfile
+
+        from app.application.code_agent.run_journal import RunJournal
+
+        transcript = AppendOnlyRuntimeProjection()
+        transcript.project([SYSTEM, USER, _block("Authorization: Bearer a_fake_fixture_secret_1234", "secret")])
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = RunJournal("b" * 32, runs_root=Path(tmp))
+            journal.run_dir.mkdir(parents=True)
+            journal._state = {"model_history": {"schema": 1, "sha256": "f" * 64}}
+            _, clean = _finished_run()
+            journal.checkpoint_provider_transcript(clean)
+            self.assertTrue(journal.provider_transcript_path.exists())
+            journal.checkpoint_provider_transcript(transcript.export_state())
+            self.assertFalse(journal.provider_transcript_path.exists())
+            self.assertIsNone(journal.load_provider_transcript())
+            journal.checkpoint_provider_transcript(clean)
+            journal._state["model_history_error"] = "snapshot_write_failed"
+            self.assertIsNone(journal.load_provider_transcript())
+            journal.checkpoint_provider_transcript(clean)
+            self.assertFalse(journal.provider_transcript_path.exists())
+
+
 class ServerPromptLayoutTest(unittest.TestCase):
     def _layout(self, models: list[dict], env: dict[str, str] | None = None) -> str:
         from app.infrastructure.llm import openai_compatible as oc
