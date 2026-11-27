@@ -470,6 +470,9 @@ class McpClient:
                 "method": method,
                 "params": params,
             })
+            if method == "tools/call":
+                from app.application.agent_kernel.runtime_context import provider_stage
+                provider_stage(f"MCP stdio: запрос {rid} передан процессу сервера, ожидается ответ.")
             if not pending.event.wait(timeout=timeout):
                 raise McpError(f"timeout waiting for response to {method!r} (id={rid})")
             response = pending.response or {}

@@ -22,13 +22,14 @@ _GLOBAL_CONTEXT_TOOLS = frozenset({"memory", "library", "recall"})
 DEVICE_TOOLS = frozenset({"ssh_run_ps"})
 _SSH_SCHEMA = {"type": "function", "function": {
     "name": "ssh_run_ps",
-    "description": "Run a PowerShell script on THIS registered Helpnet PC via pinned SSH. The server binds the destination and credentials; no host parameter. The service account is a local administrator (on a PC connected before 11.11.2026 only after its SSH component was repaired), so the script can install software and change the system. A silent installer may need a timeout of up to 1800 seconds. "
+    "description": "Run a PowerShell script on THIS registered Helpnet PC via pinned SSH. The server binds the destination and credentials; no host parameter. The service account is a local administrator (on a PC connected before 11.11.2026 only after its SSH component was repaired), so the script can install software and change the system. "
                    f"The script holds at most {MAX_POWERSHELL_SCRIPT_CHARS} characters, each single quote counting twice. "
                    "Returns verified hostname, output, exit_code and ps_errors. The script runs to its end: a failed command does not stop it, its PowerShell error goes to ps_errors. "
                    "exit_code is the code of the last native program the script ran (0 if none, 1 if the script threw); a non-zero exit_code or any PowerShell error marks the call failed even when later lines ran.",
     "parameters": {"type": "object", "properties": {
         "script": {"type": "string", "minLength": 1, "maxLength": MAX_POWERSHELL_SCRIPT_CHARS},
-        "timeout": {"type": "integer", "minimum": 1, "maximum": MAX_POWERSHELL_SECONDS, "default": 30}},
+        "timeout": {"type": "integer", "minimum": 1, "maximum": MAX_POWERSHELL_SECONDS,
+                    "description": "Optional execution deadline in seconds. Omit to wait for completion."}},
         "required": ["script"], "additionalProperties": False},
 }}
 

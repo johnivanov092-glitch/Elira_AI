@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import textwrap
 import threading
 import time
@@ -15,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from app.application.code_agent.command_progress import command_digest
+from app.application.code_agent.tools._job_events import CommandEvents
 from app.application.code_agent.tools._background_jobs import (
     RecoveredJobProcess,
     activate_job,
@@ -25,6 +28,10 @@ from app.application.code_agent.tools._background_jobs import (
     write_terminal_result,
 )
 from app.application.code_agent.tools._sandbox import _truncate_middle
+from app.application.code_agent.tools._test_process_exit import TestExitObserver
+from app.application.code_agent.tools._test_receipt import (
+    TEST_EXIT_FIELDS, include_test_receipt, job_test_fields, may_run_tests, read_test_progress, runner_env,
+)
 from app.application.code_agent.tools._shell import (
     _CURRENT_RUN_ID,
     _KILLED_RUN_IDS,
@@ -35,6 +42,7 @@ from app.application.code_agent.tools._shell import (
     _new_process_group_kwargs,
     _register_shell_proc,
     _unregister_shell_proc,
+    run_was_stopped,
 )
 
 
@@ -221,7 +229,6 @@ def _run_in_terminal(project_root: Path, command: str, terminal: str) -> dict[st
     Same tool, approval and Stop as any command; Stop sends Ctrl+C to the tab and
     the user's shell stays. An empty command reads the tab's screen.
     """
-    from app.application.code_agent.tools._shell import run_was_stopped
     from app.application.terminal.sessions import manager
 
     try:
@@ -235,13 +242,22 @@ def _run_in_terminal(project_root: Path, command: str, terminal: str) -> dict[st
         return {"ok": False, "error": "terminal_not_found",
                 "text": f"Вкладки терминала {terminal} нет; открыты: {tabs}."}
     header = f"[терминал «{session.title}» {session.id}]"
-    if not command:
-        return {"ok": True, "text": f"{header} экран:\n{session.read(80)}", "terminal": session.id}
     run_id = _CURRENT_RUN_ID.get()
-    # What the user ran here since Elira's last command comes with every result, so
-    # a probe such as `echo` still shows it (live run b38eebd4 answered "empty").
-    before = session.recent(2500, unseen_only=True)
-    result = session.run(command, should_stop=lambda: run_was_stopped(run_id))
+    before = session.recent(2500, unseen_only=True) if command else ""
+    result = None
+    if run_id:
+        result = session.observe_command(command, run_id, lambda: run_was_stopped(run_id),
+                                         _SHELL_REVIEW_SECONDS)
+    if not command and result is None:
+        return {"ok": True, "text": f"{header} экран:\n{session.read(80)}", "terminal": session.id}
+    if result is None:
+        result = session.run(command, should_stop=lambda: run_was_stopped(run_id))
+    if result.get("status") == "running":
+        return include_test_receipt({**result, "terminal": session.id, "exit_code": None,
+                "text": f"{header} Команда выполняется. Проверь вывод и причину задержки. "
+                        f'Прочитай эту вкладку: run_bash(command="", terminal="{session.id}").'
+                        + "\n" + result["text"]}, {"test_progress": result["test_progress"]} if result.get("test_progress") else {})
+    command = result.get("command", command)
     session.mark_seen()
     output = _truncate_middle(str(result.get("text") or "").rstrip(), _SHELL_STDOUT_LIMIT)
     exit_code = result.get("exit_code")
@@ -253,16 +269,21 @@ def _run_in_terminal(project_root: Path, command: str, terminal: str) -> dict[st
         text = f"{header} $ {command}\nexit={'—' if exit_code is None else exit_code}\n{output}"
     if before:
         text = f"{header} до этой команды пользователь выполнил во вкладке:\n{before}\n\n{text}"
-    return {
+    return include_test_receipt({
         "ok": bool(result.get("ok")),
         "error": result.get("error") or (None if result.get("ok") else "nonzero_exit"),
         "text": text.rstrip(),
         "exit_code": exit_code,
         "terminal": session.id,
+        **({"status": result["status"]} if "status" in result else {}),
+        "completed_shell": bool(run_id and exit_code is not None),
         "command": redact_text(command),
         "command_sha256": command_digest(command),
         "cwd": session.cwd,
-    }
+    }, {k: result[k] for k in (*TEST_EXIT_FIELDS, "test_progress") if k in result})
+
+
+_SHELL_REVIEW_SECONDS = 30.0
 
 
 def tool_run_bash(
@@ -278,8 +299,33 @@ def tool_run_bash(
     run_id = _CURRENT_RUN_ID.get()
     # Multi-line inline scripts (python -c "<…>", node -e …) are mangled by
     # cmd.exe /c, so run them via argv with no shell; everything else keeps the
-    # shell path. The wait/kill/capture machinery below is identical either way.
+    # shell path. Both forms use the same observation and cancellation rules.
     _argv = _inline_script_argv(cleaned_command)
+    if run_id:
+        # Agent commands may yield a turn. Standalone synchronous callers retain
+        # the final-result contract and do not create agent-owned jobs.
+        return _tool_run_server_impl(
+            project_root, command=cleaned_command, kind="job", _argv=_argv,
+            _display_command=cleaned_command, _foreground_shell=True,
+            _env_overrides=env_overrides,
+        )
+    environment = _agent_child_env(env_overrides)
+    if not may_run_tests(cleaned_command, project_root):
+        return _synchronous_shell(project_root, cleaned_command, _argv, environment)
+    with tempfile.TemporaryDirectory(prefix="elira-shell-") as directory:
+        events = Path(directory) / "tests.jsonl"
+        observer = TestExitObserver(events)
+        try:
+            observer.start()
+            return _synchronous_shell(project_root, cleaned_command, _argv,
+                                      runner_env(environment, events), observer)
+        finally:
+            observer.close()
+
+
+def _synchronous_shell(project_root: Path, cleaned_command: str, _argv: list[str] | None,
+                       environment: dict[str, str], observer: TestExitObserver | None = None) -> dict[str, Any]:
+    run_id = _CURRENT_RUN_ID.get()
     try:
         # Popen (not subprocess.run) so the live process is registered and can
         # be killed mid-flight by the Stop button.
@@ -294,7 +340,7 @@ def tool_run_bash(
             cwd=str(project_root.resolve()),
             # Inherit the complete environment available to Elira's current
             # Windows token. Workflow permission is the authorization boundary.
-            env=_agent_child_env(env_overrides),
+            env=environment,
             # Close stdin: a shell tool must never block on input. Interactive
             # prompts (ssh host-key/password, apt, etc.) get EOF and fail fast.
             stdin=subprocess.DEVNULL,
@@ -373,8 +419,24 @@ def tool_run_bash(
             "text": f"$ {cleaned_command}\nПрервано пользователем (Стоп).",
         }
 
-    stdout, stderr = out or "", err or ""
-    parts = [f"$ {cleaned_command}", f"exit={proc.returncode}"]
+    if observer is None:
+        return _shell_result(project_root, cleaned_command, proc.returncode, out, err, run_id)
+    outcome = observer.finish(proc.returncode)
+    progress = read_test_progress(observer.events)
+    if progress:
+        outcome["test_progress"] = progress
+    code = outcome.get("exit_code", proc.returncode)
+    if code is None:
+        result = {"ok": False, "exit_code": None, "error": "test_exit_unconfirmed",
+                  "text": f"$ {cleaned_command}\n{out}\n{err}".rstrip()}
+    else:
+        result = _shell_result(project_root, cleaned_command, code, out, err, run_id)
+    return include_test_receipt(result, outcome)
+
+
+def _shell_result(project_root: Path, cleaned_command: str, exit_code: int,
+                  stdout: str, stderr: str, run_id: str | None) -> dict[str, Any]:
+    parts = [f"$ {cleaned_command}", f"exit={exit_code}"]
     if stdout:
         parts.append(f"STDOUT:\n{_truncate_middle(stdout.rstrip(), _SHELL_STDOUT_LIMIT)}")
     if stderr:
@@ -382,8 +444,8 @@ def tool_run_bash(
     # exit_code is the shell command's explicit completion contract. Commands
     # such as grep/findstr that use non-zero as a domain result should be handled
     # by their dedicated tools or explicitly normalized by the command itself.
-    ok = proc.returncode == 0
-    if not ok and os.name == "nt" and _argv is None:
+    ok = exit_code == 0
+    if not ok and os.name == "nt" and _inline_script_argv(cleaned_command) is None:
         syntax_hint = _cmd_syntax_hint(cleaned_command)
         if syntax_hint:
             parts.append(syntax_hint)
@@ -404,7 +466,7 @@ def tool_run_bash(
         "ok": ok,
         "error": None if ok else "nonzero_exit",
         "text": "\n".join(parts),
-        "exit_code": proc.returncode,
+        "exit_code": exit_code,
         "command": redact_text(cleaned_command),
         "command_sha256": command_digest(cleaned_command),
         "cwd": str(project_root.resolve()),
@@ -416,8 +478,7 @@ def tool_run_bash(
 
 
 # ─── run_server: background process launcher ────────────────────────────────
-# Unlike run_bash (which waits until the command exits or Workflow Stop), run_server
-# starts a long-lived process via Popen and returns IMMEDIATELY. The process is
+# run_server starts a managed process and returns immediately. The process is
 # tracked in a module-level registry keyed by pid (tagged with the OWNING run_id)
 # so it can be listed and stopped explicitly. Servers survive across turns and
 # after a natural model answer. They stop only through run_server(action='stop')
@@ -644,14 +705,25 @@ def _wait_for_process(handle: _ServerHandle, wait_seconds: Any) -> float:
     if not limit:
         return 0.0
     started = time.monotonic()
-    initial_size = _log_size(handle.log_path)
+
+    def output_size() -> int:
+        size = _log_size(handle.log_path)
+        if _is_shell_job(handle):
+            size += _log_size(handle.log_path.with_suffix(".stderr"))
+        return size
+
+    if _CURRENT_RUN_ID.get() or _is_shell_job(handle):
+        limit = min(limit, _SHELL_REVIEW_SECONDS)
+    initial_size = output_size()
     while time.monotonic() - started < limit:
         if handle.kind == "job":
             if _refresh_job_handle(handle) != "running":
                 break
-        elif handle.proc.poll() is not None or _log_size(handle.log_path) != initial_size:
+        elif handle.proc.poll() is not None:
             break
-        time.sleep(1.0)
+        if output_size() != initial_size:
+            break
+        time.sleep(min(1.0, max(0.0, limit - (time.monotonic() - started))))
     return time.monotonic() - started
 
 
@@ -677,6 +749,39 @@ def _refresh_job_handle(handle: _ServerHandle) -> str:
         handle.finished_at = time.time()
     _capture_remote_pid(handle)
     return handle.status
+
+
+def _command_events(handle: _ServerHandle) -> CommandEvents:
+    result_path = (handle.job_record or {}).get("result_path")
+    return CommandEvents(handle.job_id or f"{handle.pid}:{handle.started_at!r}",
+                         Path(result_path) if result_path else None,
+                         handle.log_path.with_suffix(".stderr") if _is_shell_job(handle) else None)
+
+
+def _with_events(result: dict, handle: _ServerHandle, observation: dict | None = None) -> dict:
+    observation = observation or _command_events(handle).snapshot()
+    reason = observation.get("wake_reason")
+    event = observation.get("wake_event", {})
+    if reason == "test_started":
+        note = f"Начался тест {event.get('name')} (PID {event.get('pid')})."
+    elif reason == "test_error":
+        note = f"Ошибка тела теста (PID {event.get('pid')}): {event.get('message')}"
+    elif reason == "stderr_output":
+        note = f"Новый вывод в stderr: {event.get('bytes_added')} Б."
+    elif reason == "process_exited":
+        note = f"Завершился дочерний {event.get('name')} (PID {event.get('pid')}, код {event.get('exit_code')})."
+    elif reason == "resync":
+        note = "Позиция в журнале недоступна. Возвращены текущие наблюдения и новый курсор."
+    elif reason == "timeout":
+        note = "За время ожидания новых событий не наблюдалось."
+    elif reason == "command_finished":
+        note = "Команда завершена."
+    else:
+        note = ""
+    if result.get("status") == "running":
+        note += (f" Следующее событие: run_server(action='logs', pid={handle.pid}, "
+                 f"after_event='{observation['event_cursor']}', wait_seconds=30).")
+    return {**result, **observation, "text": "\n".join(filter(None, (note.strip(), result.get("text"))))}
 
 
 def recover_background_jobs() -> dict[str, Any]:
@@ -1012,11 +1117,46 @@ def stop_run_servers(run_id: str) -> list[dict[str, Any]]:
     return stopped
 
 
+def _is_shell_job(handle: _ServerHandle) -> bool:
+    return handle.kind == "job" and bool(
+        ((handle.job_record or {}).get("runtime_metadata") or {}).get("foreground_shell")
+    )
+
+
+def _shell_job_result(handle: _ServerHandle, original_command: str | None = None,
+                      *, activity: dict | None = None) -> dict[str, Any] | None:
+    status = _refresh_job_handle(handle)
+    if status == "cancelled":
+        return {"ok": False, "error": "cancelled", "text": "Прервано пользователем (Стоп)."}
+    fields = job_test_fields(handle.job_record, activity=activity)
+    if status == "failed" and handle.exit_code is None and "test_exit_code" in fields:
+        return include_test_receipt({"ok": False, "status": status, "exit_code": None,
+                                     "error": "test_exit_unconfirmed",
+                                     "text": "Задание завершилось без подтверждённого результата теста."}, fields)
+    if status not in {"completed", "failed"} or handle.exit_code is None:
+        return None
+    stdout = _decode_console(handle.log_path.read_bytes())
+    stderr = _decode_console(handle.log_path.with_suffix(".stderr").read_bytes())
+    result = _shell_result(Path(handle.cwd), original_command or handle.command, handle.exit_code, stdout, stderr, handle.run_id)
+    result["completed_shell"] = True
+    return include_test_receipt(result, fields)
+
+
 def _read_log_tail(log_path: Path, limit: int = _SERVER_LOG_TAIL_CHARS) -> str:
     try:
         # The server child writes RAW bytes to the log fd (OEM codepage on
         # Windows) — decode like every other console output, not as fixed UTF-8.
-        data = _decode_console(log_path.read_bytes())
+        with log_path.open("rb") as stream:
+            # Bound I/O even when repeatedly observing a very noisy process.
+            size = stream.seek(0, os.SEEK_END)
+            if size > limit * 8:
+                stream.seek(0)
+                head = _decode_console(stream.read(limit * 4))
+                stream.seek(-limit * 4, os.SEEK_END)
+                data = head + "\n…\n" + _decode_console(stream.read(limit * 4))
+            else:
+                stream.seek(0)
+                data = _decode_console(stream.read())
     except Exception:
         return ""
     return _truncate_middle(data.rstrip(), limit)
@@ -1282,9 +1422,12 @@ def _tool_run_server_impl(
     pid: int | None = None,
     kind: str = "server",
     wait_seconds: float = 0,
+    after_event: str | None = None,
     _argv: list[str] | None = None,
     _display_command: str | None = None,
     _runtime_metadata: dict[str, Any] | None = None,
+    _foreground_shell: bool = False,
+    _env_overrides: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Manage background servers and finite jobs through one process runtime.
 
@@ -1299,6 +1442,12 @@ def _tool_run_server_impl(
     process_kind = (kind or "server").strip().lower()
     if process_kind not in {"server", "job"}:
         return {"text": "ERROR: kind must be 'server' or 'job'.", "ok": False}
+    # A cursor reader can observe a server that exited between this call and
+    # the previous one. Jobs have their normal durable retention/recovery.
+    tracked = None
+    if act == "logs" and after_event is not None and pid is not None:
+        with _SERVERS_LOCK:
+            tracked = _LIVE_SERVERS.get(int(pid))
     _reap_dead_servers()
 
     if act == "list":
@@ -1359,10 +1508,20 @@ def _tool_run_server_impl(
         if pid is None:
             return {"text": "ERROR: action 'logs' requires a pid.", "ok": False}
         with _SERVERS_LOCK:
-            h = _LIVE_SERVERS.get(int(pid))
+            h = _LIVE_SERVERS.get(int(pid)) or tracked
         if h is None:
             return {"text": f"ERROR: no tracked server with pid={pid}.", "ok": False}
-        waited = _wait_for_process(h, wait_seconds)
+        events = _command_events(h)
+        if after_event is None:
+            waited = _wait_for_process(h, wait_seconds)
+            observation = events.snapshot()
+        else:
+            # Process status is reconciled below. The worker returns only after
+            # writing its result; recovered handles read that same journal.
+            def finished() -> bool:
+                return h.status != "running" or h.proc.poll() is not None
+
+            waited, observation = events.wait(after_event, wait_seconds, finished)
         tail = _read_log_tail(h.log_path)
         if h.kind == "job":
             status = _refresh_job_handle(h)
@@ -1372,6 +1531,10 @@ def _tool_run_server_impl(
             running = h.proc.poll() is None
             exit_code = h.proc.returncode
             status = "running" if running else ("completed" if exit_code == 0 else "failed")
+        if _is_shell_job(h):
+            stderr_tail = _read_log_tail(h.log_path.with_suffix(".stderr"))
+            if stderr_tail:
+                tail += "\nSTDERR:\n" + stderr_tail
         body = tail or "(no output captured yet)"
         # A log tail may reveal the URL a still-running server bound (e.g. Vite's
         # "Local:" line) — adopt it so the verifier reaches the right port.
@@ -1386,10 +1549,10 @@ def _tool_run_server_impl(
             + f"\n$ {h.command}\n\n{body}"
         )
         if h.kind == "server":
-            return {
+            return _with_events({
                 **_server_verdict(text, h if (running and h.port) else None, "logs"),
                 **_process_observation(h, action="logs", status=status, exit_code=exit_code),
-            }
+            }, h, observation)
         remote_fields = _remote_job_fields(h)
         if remote_fields:
             feedback: dict[str, Any] = {
@@ -1425,7 +1588,7 @@ def _tool_run_server_impl(
                 "\n\nSTRUCTURED_TOOL_RESULT:\n"
                 + json.dumps(feedback, ensure_ascii=False, indent=2)
             )
-        return {
+        result = {
             "text": text,
             "ok": status in {"running", "completed"},
             "action": "logs",
@@ -1439,6 +1602,12 @@ def _tool_run_server_impl(
             **remote_fields,
             **_process_observation(h, action="logs", status=status, exit_code=exit_code),
         }
+        if _is_shell_job(h) and not running:
+            shell_result = _shell_job_result(h, activity=observation.get("tree_activity", {}))
+            if shell_result:
+                return _with_events({**result, **shell_result}, h, observation)
+        fields = job_test_fields(h.job_record, activity=observation.get("tree_activity", {}))
+        return _with_events(include_test_receipt(result, fields), h, observation)
 
     if act == "stop":
         if pid is None:
@@ -1623,6 +1792,7 @@ def _tool_run_server_impl(
     _pre_bound = _port_listening(int(port)) if (process_kind == "server" and port) else False
 
     prepared_job: dict[str, Any] | None = None
+    stderr_fh = None
     try:
         if process_kind == "job":
             prepared_job = prepare_job(
@@ -1632,11 +1802,18 @@ def _tool_run_server_impl(
                 run_id=run_id,
                 started_at=started_at,
                 command_argv=command_argv,
-                runtime_metadata=_runtime_metadata,
+                runtime_metadata={"foreground_shell": True} if _foreground_shell else _runtime_metadata,
             )
         # Binary: the server child writes its raw bytes straight to this fd; we
         # decode on read (_read_log_tail) so Windows OEM output isn't mangled.
         log_fh = open(log_path, "xb")
+        if _foreground_shell:
+            try:
+                stderr_fh = log_path.with_suffix(".stderr").open("xb")
+            except OSError:
+                log_fh.close()
+                log_path.unlink(missing_ok=True)
+                raise
     except Exception as exc:
         if prepared_job:
             discard_prepared_job(prepared_job)
@@ -1652,10 +1829,10 @@ def _tool_run_server_impl(
             prepared_job["argv"] if prepared_job else cleaned_command,
             shell=prepared_job is None,
             stdout=log_fh,
-            stderr=subprocess.STDOUT,
+            stderr=stderr_fh or subprocess.STDOUT,
             cwd=str(project_root.resolve()),
-            # Strip secret-bearing env keys from the model's server child (FIX-1).
-            env=_agent_child_env(),
+            # Apply the same runtime context and environment as the foreground shell.
+            env=_agent_child_env(_env_overrides),
             # Background servers never read stdin; close it so they don't block.
             stdin=subprocess.DEVNULL,
             # Own process group so `stop` kills the whole server tree, not just
@@ -1680,9 +1857,9 @@ def _tool_run_server_impl(
                 prepared_job["argv"],
                 shell=False,
                 stdout=log_fh,
-                stderr=subprocess.STDOUT,
+                stderr=stderr_fh or subprocess.STDOUT,
                 cwd=str(project_root.resolve()),
-                env=_agent_child_env(),
+                env=_agent_child_env(_env_overrides),
                 stdin=subprocess.DEVNULL,
                 **_job_process_group_kwargs(allow_breakaway=False),
             )
@@ -1701,6 +1878,9 @@ def _tool_run_server_impl(
         except Exception:
             pass
         return {"text": f"ERROR: {exc}", "ok": False}
+    finally:
+        if stderr_fh is not None:
+            stderr_fh.close()
     # Popen inherited/duplicated the descriptor it needs. Keeping the parent's
     # Python file object open locks the log on Windows even after a finite job
     # exits, so release the parent handle immediately.
@@ -1742,6 +1922,49 @@ def _tool_run_server_impl(
     with _SERVERS_LOCK:
         _LIVE_SERVERS[proc.pid] = handle
 
+    if _foreground_shell:
+        # Ownership is already in the background registry before yielding. The
+        # shell registration also covers a Stop racing with process launch.
+        _register_shell_proc(run_id, proc)
+        handed_off = False
+        try:
+            try:
+                proc.wait(timeout=_SHELL_REVIEW_SECONDS)
+            except subprocess.TimeoutExpired:
+                result = _tool_run_server_impl(project_root, action="logs", pid=proc.pid)
+                if result.get("status") == "running":
+                    handed_off = True
+                    result.update(backgrounded=True, redirected_from="run_bash")
+                    result["text"] += (
+                        f"\nКоманда ещё выполняется. Проверь вывод и причину задержки. "
+                        "Для тихого теста изучи исходник или состояние процесса. "
+                        "Повторный запуск этой команды создаст второй процесс."
+                    )
+                    return result
+                # The process can finish between the wait and log inspection.
+                return result
+            if run_was_stopped(run_id):
+                return {"ok": False, "error": "cancelled", "text": "Прервано пользователем (Стоп)."}
+            observation = _command_events(handle).snapshot()
+            result = _shell_job_result(handle, cleaned_command, activity=observation.get("tree_activity", {}))
+            if result is None:
+                return {"ok": False, "error": "process_result_missing",
+                        "text": "Процесс завершился без подтверждённого кода выхода."}
+            return _with_events(result, handle, observation)
+        finally:
+            _unregister_shell_proc(run_id, proc)
+            if not handed_off and proc.poll() is not None:
+                with _SERVERS_LOCK:
+                    if _LIVE_SERVERS.get(proc.pid) is handle:
+                        _LIVE_SERVERS.pop(proc.pid)
+                discard_prepared_job(prepared_job)
+                for capture in (log_path, log_path.with_suffix(".stderr")):
+                    try:
+                        capture.unlink(missing_ok=True)
+                    except OSError as exc:
+                        # On Windows a descendant may still hold an inherited fd.
+                        logging.getLogger(__name__).warning("Shell capture cleanup %s: %s", capture, exc)
+
     # Give it a moment to either bind its port or crash, so we can report
     # something useful instead of a bare "started" for a command that died.
     time.sleep(_SERVER_STARTUP_GRACE if process_kind == "server" else 0.05)
@@ -1769,7 +1992,8 @@ def _tool_run_server_impl(
         if process_kind == "job":
             status = handle.status
             exit_code = handle.exit_code
-            return {
+            observation = _command_events(handle).snapshot()
+            return _with_events(include_test_receipt({
                 "text": (
                     f"job pid={proc.pid} [{status}] exit={exit_code}\n"
                     f"$ {display_command}{body}"
@@ -1785,7 +2009,7 @@ def _tool_run_server_impl(
                 "recovered": handle.recovered,
                 **_remote_job_fields(handle),
                 **_process_observation(handle, action="start", status=status, exit_code=exit_code),
-            }
+            }, job_test_fields(handle.job_record, activity=observation.get("tree_activity", {}))), handle, observation)
         # A server start that died (incl. "Port … is already in use") is NOT ok — otherwise
         # the loop reads a missing `ok` as True and a failed start looks like success,
         # and a server_started criterion would falsely confirm.
@@ -1820,7 +2044,8 @@ def _tool_run_server_impl(
     actual_port = handle.port
 
     if process_kind == "job":
-        return {
+        observation = _command_events(handle).snapshot()
+        return _with_events(include_test_receipt({
             "text": (
                 "Job started in background.\n"
                 f"  pid={proc.pid}\n"
@@ -1839,7 +2064,7 @@ def _tool_run_server_impl(
             "recovered": handle.recovered,
             **_remote_job_fields(handle),
             **_process_observation(handle, action="start", status="running", exit_code=None),
-        }
+        }, job_test_fields(handle.job_record, activity=observation.get("tree_activity", {}))), handle, observation)
 
     if actual_url:
         url_line = (
@@ -1881,7 +2106,7 @@ def _tool_run_server_impl(
     # Structured evidence: the process survived the crash-grace → a real server
     # started. verifier=True + actual_url makes this a server_started verdict the
     # CriteriaTracker can confirm (a failed start above returned ok=False, no verifier).
-    return {
+    return _with_events({
         "text": text,
         "ok": True,
         "verifier": True,
@@ -1897,7 +2122,7 @@ def _tool_run_server_impl(
             f"(pid={proc.pid}, port={actual_port or '?'})"
         ),
         **_process_observation(handle, action="start", status="running", exit_code=None),
-    }
+    }, handle)
 
 
 def tool_run_server(
@@ -1909,6 +2134,7 @@ def tool_run_server(
     pid: int | None = None,
     kind: str = "server",
     wait_seconds: float = 0,
+    after_event: str | None = None,
 ) -> dict[str, Any]:
     """Public model-facing background process tool."""
     return _tool_run_server_impl(
@@ -1919,6 +2145,7 @@ def tool_run_server(
         pid=pid,
         kind=kind,
         wait_seconds=wait_seconds,
+        after_event=after_event,
     )
 
 

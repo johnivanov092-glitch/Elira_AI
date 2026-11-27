@@ -1,8 +1,8 @@
 @echo off
 setlocal
 
-for %%I in ("%~dp0..") do set "REPO_ROOT=%%~fI"
-cd /d "%REPO_ROOT%"
+cd /d "%~dp0"
+set "REPO_ROOT=%~dp0"
 if "%REPO_ROOT:~-1%"=="\" set "REPO_ROOT=%REPO_ROOT:~0,-1%"
 set "ELIRA_DATA_DIR=%REPO_ROOT%\data"
 set "BACKEND_PY=%REPO_ROOT%\backend\.venv\Scripts\python.exe"

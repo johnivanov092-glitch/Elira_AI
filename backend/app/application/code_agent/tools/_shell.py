@@ -149,6 +149,8 @@ def register_run_process(proc: subprocess.Popen) -> str:
     """Register any tool-owned subprocess so Workflow Stop can kill its tree."""
     run_id = get_current_run_id()
     _register_shell_proc(run_id, proc)
+    from app.application.agent_kernel.runtime_context import provider_stage
+    provider_stage(f"Процесс транспорта запущен, локальный PID {proc.pid}.")
     return run_id
 
 

@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 from app.application.code_agent.command_progress import command_digest
+from app.application.code_agent.tools._process_activity import activity_path
+from app.application.code_agent.tools._test_receipt import TEST_EXIT_FIELDS, remove_test_events, test_events_path
 from app.core.data_files import data_subdir
 from app.core.redaction import redact_text
 
@@ -135,6 +137,9 @@ def _prune_terminal_records(journal: dict[str, Any]) -> None:
                         candidate = Path(str(record.get(key) or "")).resolve()
                         if candidate.parent == root and candidate.name.startswith(job_id):
                             candidate.unlink(missing_ok=True)
+                            if key == "result_path":
+                                remove_test_events(test_events_path(candidate))
+                                activity_path(candidate).unlink(missing_ok=True)
                     except OSError:
                         pass
 
@@ -228,6 +233,7 @@ def prepare_job(
         "cwd": str(cwd.resolve()),
         "launch_path": str(launch_path.resolve()),
         "result_path": str(result_path.resolve()),
+        "log_path": str(log_path.resolve()),
     }
     if command_argv is not None:
         spec["command_argv"] = list(command_argv)
@@ -284,6 +290,13 @@ def prepare_job(
 
 def discard_prepared_job(prepared: dict[str, Any]) -> None:
     job_id = str(prepared.get("job_id") or "")
+    if prepared.get("result_path"):
+        result_path = Path(prepared["result_path"])
+        remove_test_events(test_events_path(result_path))
+        try:
+            activity_path(result_path).unlink(missing_ok=True)
+        except OSError:
+            pass
     for key in ("spec_path", "launch_path", "result_path"):
         try:
             Path(prepared[key]).unlink(missing_ok=True)
@@ -303,21 +316,23 @@ def activate_job(
 ) -> dict[str, Any]:
     job_id = str(prepared["job_id"])
     identity = process_identity(int(pid))
-    if identity is None:
-        raise RuntimeError(f"could not read process identity for pid={pid}")
     with _JOURNAL_LOCK:
         journal = _load_journal()
         record = journal["jobs"].get(job_id)
         if not isinstance(record, dict):
             raise RuntimeError(f"prepared background job {job_id} is missing")
-        record.update(
-            {
-                "pid": int(pid),
-                "process_identity": identity,
-                "status": "running",
-                "updated_at": time.time(),
-            }
-        )
+        if identity is None:
+            # A short command may already have run to completion before the
+            # parent is scheduled again. Match both receipts by unique job ID;
+            # a Windows venv launcher and its Python worker have distinct PIDs.
+            # Only a terminal result can use this fallback.
+            result = _result_for(record)
+            if not result or not _activate_from_launch(record):
+                raise RuntimeError(f"could not read process identity for pid={pid}")
+            _apply_result(record, result)
+        else:
+            record.update(pid=int(pid), process_identity=identity, status="running",
+                          updated_at=time.time())
         _prune_terminal_records(journal)
         _atomic_json(_journal_path(), journal)
     return dict(record)
@@ -371,9 +386,9 @@ def _result_for(record: dict[str, Any]) -> dict[str, Any] | None:
 
 def _apply_result(record: dict[str, Any], result: dict[str, Any]) -> bool:
     changed = False
-    for key in ("status", "exit_code", "finished_at", "error"):
+    for key in ("status", "exit_code", "finished_at", "error", *TEST_EXIT_FIELDS, "test_progress"):
         value = result.get(key)
-        if record.get(key) != value:
+        if key in result and (key not in record or record[key] != value):
             record[key] = value
             changed = True
     if changed:
