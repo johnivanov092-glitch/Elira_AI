@@ -51,6 +51,26 @@ encoding — fix it, don't suppress the test.
   `.venv` / `node_modules` are unsafe during recursive worktree cleanup.
 - Record the user's lasting code/behavior decisions in Atlas as instructed.
 
+## LLM: everything goes into Atlas
+
+John, 2026-11-30: keep all data about Elira's LLMs, model changes in code and
+on the AI server, and the sampling/temperature profiles in Atlas.
+
+- Any change touching the LLM is recorded in Atlas the same day
+  (`atlas_decision_add` with the affected code paths). This covers: switching
+  the model or AI-server mode, image/weights/revisions/drafter, vLLM/Paiton/
+  llama.cpp flags, chat template, context window and batching, sampling
+  (temperature, top_p, top_k, min_p, penalties, DRY), reasoning controls,
+  prompt layout and cache, model-specific code paths, `LLAMA_SERVER_*` in
+  `backend/.env.local`, switch scripts. Include before/after values, commits
+  (Elira_AI and Elira_AI_Server), who asked, how to revert, measurements.
+- Read the Atlas entries titled «LLM-справочник: …» before touching model code
+  or the server; a changed fact gets a new entry naming the one it replaces.
+- Elira detects the model itself (vLLM `/v1/models` root containing
+  «inkling» → Inkling profile and append layout; otherwise Qwen profile and one
+  leading system message). Switching models is a server action (AI-Switch /
+  `Elira_AI_Server/scripts/Switch-AI.ps1`), not a code change.
+
 ## Git checkpoints and persistent data
 
 - Run the working checkout with `Elira.bat`. Record source checkpoints as Git
