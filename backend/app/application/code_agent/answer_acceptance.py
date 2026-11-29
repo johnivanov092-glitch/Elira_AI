@@ -18,6 +18,7 @@ from app.application.code_agent.answer_contracts import (
 )
 from app.application.code_agent.run_evidence import RunEvidence, drop_unverified_quotes
 from app.application.code_agent.task_outcomes import TaskOutcome
+from app.application.code_agent.taskspec import requires_native_proof
 from app.application.code_agent.web_points import (
     blocking_problems, date_read_links, describe_point_problems, drop_citation_numbers, drop_site_labels,
     link_bare_urls, point_problems, prefer_written_addresses, reattribute_points, remove_unverified_points,
@@ -44,6 +45,54 @@ _LOCAL_ONLY_TOOLS = frozenset({
 })
 
 _MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
+_ANSWER_SENTENCE = re.compile(r"(?<=[.!?])(?=[ \t]+\S)")
+_BARE_VERIFICATION_CLAIM = re.compile(r"провер(?:ено|ил[аи]?)[.!]?", re.IGNORECASE)
+_WHOLE_RESULT_VERIFIED = re.compile(
+    r"\b(?:"
+    r"вс[её]\s+(?:полностью\s+)?провер(?:ен[аоы]?|ил[аи]?)"
+    r"|провер(?:ен[аоы]?|ил[аи]?)\s+вс[её](?!\s+(?:тесты|файлы|примеры|ссылки)\b)"
+    r"|(?:собран[аоы]?|выполнен[аоы]?|заверш[её]н[аоы]?|готов[аоы]?)\s+и\s+проверен[аоы]?"
+    r"|(?:задача|работа|проект|программа|приложение|результат)\s+(?:полностью\s+)?проверен[аоы]?"
+    r"|(?:задачу|работу|проект|программу|приложение|результат)\s+(?:полностью\s+)?проверил[аи]?"
+    r"|все\s+(?:требования|критерии)\s+(?:подтверждены|проверены)"
+    r"|проверка\s+(?:всей\s+задачи|всего\s+проекта)\s+(?:успешно\s+)?пройдена"
+    r"|(?:built|completed|done)\s+and\s+(?:fully\s+)?verified"
+    r"|all\s+(?:requirements|criteria)\s+(?:have\s+been\s+)?(?:verified|confirmed)"
+    r")\b",
+    re.IGNORECASE,
+)
+_NEGATED_VERIFICATION = re.compile(r"\b(?:не|ещ[её] не|пока не|not|never)\s+$", re.IGNORECASE)
+_SCOPED_VERIFICATION = re.compile(r"^[, \t]*(?:не полностью|частично|только|кроме)\b", re.IGNORECASE)
+
+
+def _without_whole_result_claims(text: str) -> str:
+    """Drop only affirmative task-wide verification claims from an unverified answer."""
+    result: list[str] = []
+    fence = ""
+    for line in text.split("\n"):
+        stripped = line.lstrip()
+        marker = stripped[:3]
+        if marker in {"```", "~~~"}:
+            if not fence or fence == marker:
+                fence = "" if fence else marker
+            result.append(line)
+            continue
+        if fence or stripped.startswith(">"):
+            result.append(line)
+            continue
+        sentences = _ANSWER_SENTENCE.split(line)
+        kept = []
+        for sentence in sentences:
+            prose = re.sub(r"`[^`]*`|«[^»]*»", "", sentence).replace("**", "").replace("__", "")
+            if _BARE_VERIFICATION_CLAIM.fullmatch(prose.strip()) or any(
+                not _NEGATED_VERIFICATION.search(prose[:match.start()])
+                and not _SCOPED_VERIFICATION.match(prose[match.end():])
+                for match in _WHOLE_RESULT_VERIFIED.finditer(prose)
+            ):
+                continue
+            kept.append(sentence)
+        result.append("".join(kept) if len(kept) == len(sentences) else "".join(kept).lstrip())
+    return "\n".join(result)
 
 
 def index_page_links(answer_text: str, index_pages: Collection[str]) -> list[str]:
@@ -53,8 +102,8 @@ def index_page_links(answer_text: str, index_pages: Collection[str]) -> list[str
                               if match.group(2).rstrip("/") in keys))
 
 RetryReason = Literal[
-    "background", "evidence", "user_constraint", "delivery", "quote", "quote_source", "web_source",
-    "device_action",
+    "background", "evidence", "delivery", "quote", "quote_source", "web_source",
+    "device_action", "completion_claim",
 ]
 
 
@@ -74,6 +123,7 @@ class AcceptanceDecision:
     # retry: repeat the step without the chat's earlier turns; accept: put them back.
     fresh_context: bool = False
     restore_context: bool = False
+    completion: dict[str, Any] | None = None
 
     @property
     def messages(self) -> tuple[dict[str, str], ...]:
@@ -94,9 +144,9 @@ class AnswerAcceptance:
     evidence_answer_correction_sent: bool = False
     quote_correction_sent: bool = False
     quote_source_correction_sent: bool = False
-    user_constraint_correction_sent: bool = False
     web_source_correction_sent: bool = False
     device_action_correction_sent: bool = False
+    completion_claim_correction_sent: bool = False
     device_first_answer: str = ""
 
     @staticmethod
@@ -122,10 +172,10 @@ class AnswerAcceptance:
             self.quote_correction_sent = True
         elif decision.reason == "quote_source":
             self.quote_source_correction_sent = True
-        elif decision.reason == "user_constraint":
-            self.user_constraint_correction_sent = True
         elif decision.reason == "device_action":
             self.device_action_correction_sent = True
+        elif decision.reason == "completion_claim":
+            self.completion_claim_correction_sent = True
 
     def evaluate(
         self, *, final_text: str, raw_user_message: str,
@@ -247,30 +297,6 @@ class AnswerAcceptance:
                 log_note="web answer points lack their cited source",
                 event={"type": "answer_format_correction", "step": step, "contract": "web_source_citation"},
             )
-        answer_verification = task_outcome.verify_answer(
-            final_text, run_evidence, code_input_epoch, persistence_policy=persistence_policy,
-            user_request=raw_user_message or str(durable_task or task_outcome.contract.get("goal") or ""))
-        # John 2026-10-07: requirements the runtime could not confirm are reported
-        # (answer status, readiness UI), never a retry demanding declarations and
-        # never a replacement of the model's answer.
-        missing_requirements = task_outcome.missing_requirements(
-            code_input_epoch, criteria_rows, answer_verification=answer_verification, answer=final_text)
-        # The one rule check that still asks for a rewrite: a format condition the
-        # user wrote in the message (length, required text) — the answer can fix it.
-        # A spent search budget cannot be undone; it only marks the answer partial.
-        unmet_user_format = [check for check in answer_verification.get("user_constraint_checks", [])
-                             if not check.get("passed") and check.get("kind") == "answer_format"]
-        if unmet_user_format and not self.user_constraint_correction_sent:
-            return AcceptanceDecision(
-                "retry", final_text, reason="user_constraint", correction=(
-                    "[Условие пользователя] Ответ не выполняет прямое условие из сообщения пользователя: "
-                    + json.dumps([{"field": check["field"], "value": check["value"]}
-                                  for check in unmet_user_format], ensure_ascii=False)
-                    + ". Перепиши ответ так, чтобы условие выполнялось; содержание и ссылки сохрани."
-                ),
-                log_note="answer misses an explicit user format condition",
-                event={"type": "answer_format_correction", "step": step, "contract": "user_answer_format"},
-            )
         missing_downloads = task_outcome.missing_deliveries()
         unbacked_downloads = task_outcome.unbacked_download_links(final_text)
         delivery_problems = {"targets": missing_downloads, "links": unbacked_downloads}
@@ -340,11 +366,38 @@ class AnswerAcceptance:
             final_text = date_read_links(final_text, run_evidence.web_page_dates)
         except Exception:  # a missing/broken web skill must not lose the answer
             logger.warning("unread web link check unavailable", exc_info=True)
+        # Use the same outcome for the accepted answer and every terminal consumer.
+        # A failed or missing requirement remains observable without forcing a retry.
+        completion = task_outcome.completion(
+            run_evidence, criteria_rows=criteria_rows,
+            result_incomplete=download_delivery_failed,
+        )
+        missing_native_proof = any(
+            requires_native_proof(row) and not row.get("conditional") and row["status"] != "confirmed"
+            for row in completion["criteria"]
+        )
+        if completion["completion_status"] == "unverified" or missing_native_proof:
+            grounded_text = _without_whole_result_claims(final_text)
+            if grounded_text != final_text:
+                if not self.completion_claim_correction_sent:
+                    return AcceptanceDecision(
+                        "retry", final_text, reason="completion_claim",
+                        correction=(
+                            "[Итог проверки задачи] Обязательные критерии ещё не подтверждены. "
+                            "Перепиши итог без утверждения, что вся задача проверена. "
+                            "Сохрани фактические результаты отдельных проверок и укажи, что осталось подтвердить."
+                        ),
+                        log_note="whole-task verification claim contradicts the recorded outcome",
+                        event={"type": "answer_format_correction", "step": step, "contract": "completion_claim"},
+                        event_task_outcome=True,
+                    )
+                final_text = "Выполнение задачи по обязательным критериям пока не подтверждено."
+                if grounded_text.strip():
+                    final_text += "\n\n" + grounded_text.strip()
         answer_status = (
-            "degraded" if (download_delivery_failed or bool(missing_requirements)
+            "degraded" if (completion["partial"]
                            or unverified_document_qa_claim or quote_format_failed
-                           or quote_source_failed or unread_links_marked
-                           or runtime_echo) else "complete"
+                           or quote_source_failed or unread_links_marked or runtime_echo) else "complete"
         )
         if runtime_echo:
             final_text = "Содержательный ответ не получен: модель повторила внутренние данные задачи."
@@ -354,11 +407,6 @@ class AnswerAcceptance:
                 final_text, run_evidence.quote_bindings(final_text, skip_names=skip_quoted_names))
             if any(item.get("status") == "unresolved" for item in run_evidence.citations(final_text)):
                 final_text += "\n\nЧасть ссылок на источники не подтверждена; связанные с ними выводы требуют проверки."
-        # Receipts attest to the delivered bytes, not an earlier candidate that
-        # was replaced by a safety fallback or extended with missing coverage.
-        task_outcome.verify_answer(final_text, run_evidence, code_input_epoch,
-                                   persistence_policy=persistence_policy,
-                                   user_request=raw_user_message or str(durable_task or task_outcome.contract.get("goal") or ""))
         # John 2026-10-13: the user asked for the web and this answer used none —
         # the chat says it came from memory (run 815801cc wrote "я нашла" over invented CVEs).
         if (strict_web and not run_evidence.web_researched and not run_evidence.sources
@@ -368,4 +416,5 @@ class AnswerAcceptance:
         # next turn's history does not hold a bare "done" that no tool stands behind.
         if device_untouched and final_text.strip() and not runtime_echo:
             final_text = DEVICE_ANSWER_NOTE + "\n\n" + final_text
-        return AcceptanceDecision("accept", final_text, answer_status=answer_status, restore_context=device_untouched)
+        return AcceptanceDecision("accept", final_text, answer_status=answer_status,
+                                  restore_context=device_untouched, completion=completion)

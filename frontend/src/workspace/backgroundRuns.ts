@@ -1,5 +1,6 @@
 import {
   cancelCodeAgent,
+  getCodeAgentRunResult,
   resumeCodeAgent,
   streamCodeAgent,
   sendCodeAgentInput,
@@ -227,7 +228,8 @@ export function subscribe(sessionId: string, listener: Listener): () => void {
     // never drop one that is still running in the background.
     // Private journals may lag a confirmed Stop. Keep the device cache across
     // view detach so an unavailable poll cannot erase output before coverage.
-    if (!entry.helpnetDevice && entry.listeners.size === 0 && !entry.snapshot.running && entry.runId == null) {
+    if (!entry.helpnetDevice && entry.listeners.size === 0 && !entry.snapshot.running && entry.runId == null
+      && !entry.snapshot.turns.some(turn => turn.kind === "agent" && turn.recoveryAttempt !== undefined)) {
       _runs.delete(sessionId);
     }
   };
@@ -335,6 +337,7 @@ function wire(
   entry: RunEntry,
   agentId: string,
   invoke: (handlers: StreamHandlers & { signal: AbortSignal }) => Promise<void>,
+  recovery?: { sessionId: string; attempt?: number },
 ): void {
   const ctrl = new AbortController();
   entry.abort = ctrl;
@@ -344,8 +347,10 @@ function wire(
   const patch = (fn: (a: AgentTurnData) => AgentTurnData) => patchAgent(entry, agentId, fn);
   const pushLedger = (item: TaskLedgerEntry) =>
     update(entry, (s) => ({ ...s, taskLedger: [...s.taskLedger, item].slice(-200) }));
+  let attempt = recovery?.attempt;
+  let reconciling = false;
 
-  void invoke({
+  const handlers: StreamHandlers & { signal: AbortSignal } = {
     signal: ctrl.signal,
     onRunId: (id) => {
       if (!ownsRun()) return;
@@ -381,6 +386,7 @@ function wire(
       if (e.type === "run_started" || e.type === "run_resumed") {
         entry.runId = e.run_id;
         entry.runReady = true;
+        if (e.type === "run_resumed" && e.attempt !== undefined) attempt = e.attempt;
         patch((a) => ({ ...a, runId: e.run_id }));
       }
       if (e.type === "planning_started") patch((a) => ({ ...a, brainPhase: "planning" }));
@@ -494,7 +500,8 @@ function wire(
         // else that's ok-but-not-confirmed = "partial" (surfaced, never "solved").
         // On an honest-partial terminal the server-derived next_milestone gets
         // its own explicit ledger line (see doneLedgerEntries).
-        const action = latestUserTaskLabel(entry.snapshot.turns) || e.stop_reason;
+        const turnIndex = entry.snapshot.turns.findIndex(turn => turn.id === agentId);
+        const action = latestUserTaskLabel(entry.snapshot.turns.slice(0, turnIndex + 1)) || e.stop_reason;
         for (const le of doneLedgerEntries(e, action)) pushLedger(le);
         patch((a) => ({
           ...a,
@@ -509,6 +516,7 @@ function wire(
           criteria: e.criteria,
           resumable: Boolean(e.resumable),
           runId: e.run_id || a.runId,
+          recoveryAttempt: undefined,
         }));
         update(entry, (s) => ({ ...s, running: false, runControlState: "idle", cancelError: null }));
         entry.runId = null;
@@ -521,7 +529,7 @@ function wire(
       }
     },
     onError: (err) => {
-      if (!ownsRun()) return;
+      if (!ownsRun() || reconciling) return;
       if (stopUnconfirmed(entry.snapshot)) {
         if (entry.resuming && !entry.runReady) {
           entry.startError = err;
@@ -530,17 +538,66 @@ function wire(
         }
         return;
       }
-      patch((a) => a.answerState === "accepted" ? a : ({ ...a, running: false, answerState: "interrupted", activeTool: undefined, brainPhase: undefined, error: err.message, resumable: Boolean(a.runId) }));
-      update(entry, (s) => ({ ...s, running: false, runControlState: "idle", cancelError: null }));
-      entry.runId = null;
-      entry.activeAgentId = null;
-      entry.abort = null;
-      if (!entry.persistedAtDone) {
-        entry.persistedAtDone = true;
-        entry.persist?.(entry.snapshot);
+      const interrupted = (recoveryAttempt?: number) => {
+        patch((a) => a.answerState === "accepted" ? { ...a, recoveryAttempt } : ({
+          ...a, recoveryAttempt, running: false, answerState: "interrupted", activeTool: undefined,
+          brainPhase: undefined, error: err.message, resumable: Boolean(a.runId),
+        }));
+        update(entry, (s) => ({ ...s, running: false, runControlState: "idle", cancelError: null }));
+        entry.runId = null;
+        entry.activeAgentId = null;
+        entry.abort = null;
+        if (!entry.persistedAtDone) {
+          entry.persistedAtDone = true;
+          entry.persist?.(entry.snapshot);
+        }
+      };
+      const runId = entry.runId;
+      const journalAttempt = attempt;
+      if (!recovery || !runId || !entry.runReady || journalAttempt === undefined) {
+        interrupted();
+        return;
       }
+      reconciling = true;
+      // Read the journal after a lost SSE response. The original run remains the
+      // only owner of the turn, including while a retry is waiting on the backend.
+      void (async () => {
+        for (const delay of [0, 300, 750]) {
+          if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+          if (!ownsRun() || stopUnconfirmed(entry.snapshot)) return;
+          const result = await getCodeAgentRunResult(runId, recovery.sessionId, journalAttempt,
+            entry.helpnetDevice, entry.helpnetDevice ? HELPNET_TRANSPORT : undefined).catch(() => undefined);
+          if (!ownsRun() || stopUnconfirmed(entry.snapshot)) return;
+          if (result?.status === "terminal") {
+            if (result.final_response) handlers.onEvent?.(result.final_response);
+            handlers.onEvent?.(result.done);
+            return;
+          }
+          if (result === null || result?.status === "interrupted") {
+            interrupted();
+            return;
+          }
+        }
+        interrupted(journalAttempt);
+      })();
     },
-  });
+  };
+  void invoke(handlers);
+}
+
+/** The existing backend health check calls this when the server can answer again. */
+export function recoverDisconnectedRuns(): void {
+  for (const [sessionId, entry] of _runs) {
+    if (entry.helpnetDevice || entry.abort || entry.snapshot.running || stopUnconfirmed(entry.snapshot)) continue;
+    const turn = entry.snapshot.turns.filter((item): item is AgentTurnData =>
+      item.kind === "agent" && item.recoveryAttempt !== undefined && Boolean(item.runId)).at(-1);
+    if (!turn?.runId) continue;
+    const { runId } = turn;
+    wire(entry, turn.id, async handlers => {
+      handlers.onRunId?.(runId);
+      handlers.onError?.(new Error(turn.error || "Поток завершился без итогового события."));
+    }, { sessionId, attempt: turn.recoveryAttempt });
+  }
 }
 
 // ── Public mutation API ─────────────────────────────────────────────────────
@@ -720,7 +777,7 @@ export function send(args: SendArgs): void {
       sourceRunIds: entry.snapshot.turns.filter((t): t is AgentTurnData => t.kind === "agent" && isAcceptedAnswer(t) && Boolean(t.citations?.length && t.runId)).map(t => t.runId!).slice(-8),
       ...(entry.helpnetDevice ? { helpnetDevice: entry.helpnetDevice, transport: HELPNET_TRANSPORT,
         projectRoot: "", autoRemember: false, resources: undefined } : {}),
-      ...handlers }));
+      ...handlers }), { sessionId, attempt: 0 });
 }
 
 /** Resume a persisted interrupted/partial run for a session's agent turn. */
@@ -739,11 +796,11 @@ export function resume(sessionId: string, agentId: string, runId: string): void 
     runControlState: "running",
     cancelError: null,
     turns: s.turns.map((t) => (t.kind === "agent" && t.id === agentId
-      ? { ...t, running: true, reasoningActive: false, answerState: "draft", error: undefined, resumable: false, runControlState: "running", cancelError: null }
+      ? { ...t, running: true, reasoningActive: false, answerState: "draft", error: undefined, resumable: false, recoveryAttempt: undefined, runControlState: "running", cancelError: null }
       : t)),
   }));
   wire(entry, agentId, (handlers) => resumeCodeAgent(runId, { ...handlers,
-    ...(entry.helpnetDevice ? { helpnetDevice: entry.helpnetDevice, transport: HELPNET_TRANSPORT } : {}) }));
+    ...(entry.helpnetDevice ? { helpnetDevice: entry.helpnetDevice, transport: HELPNET_TRANSPORT } : {}) }), { sessionId });
 }
 
 /** Freeze output immediately; retain ownership until every cleanup is confirmed. */

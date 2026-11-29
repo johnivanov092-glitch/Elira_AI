@@ -1,13 +1,16 @@
 """Characterize facade and ownership boundaries before the mechanical split."""
 from __future__ import annotations
 
+from contextlib import closing
 from copy import deepcopy
 import hashlib
 import json
+import sqlite3
 import threading
 
 import pytest
 
+from _mcp_recovery_server import RecoveryMcpServer
 from _runtime_roles import base_system, runtime_text, user_texts
 from app.api.routes import code_agent_routes
 from app.application.code_agent import agent_loop, delivery_session, model_turn, run_control
@@ -97,6 +100,77 @@ def test_long_provider_returns_control_and_preserves_its_original_receipt(tmp_pa
     assert [(e["tool"], e.get("status"), e.get("exit_code")) for e in receipts] == [
         (provider, "running", None), ("read_file", None, None), (provider, None, 17)]
     assert receipts[-1]["ok"] is False and events[-1]["stop_reason"] == "answer"
+
+
+def test_mcp_lost_write_reply_is_followed_by_exact_readback_without_another_write(tmp_path, monkeypatch):
+    from app.application.tool_providers import mcp_runtime
+
+    fixture_db = tmp_path / "remote.sqlite3"
+    request_key = "request-037"
+    expected_value = "confirmed"
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(mcp_runtime, "CONFIG_PATH", tmp_path / "mcp_servers.json")
+    for name in ("_LIVE_CLIENTS", "_LIVE_SPECS", "_STARTING", "_LAST_ERROR"):
+        monkeypatch.setattr(mcp_runtime, name, {})
+
+    replies = 0
+
+    def chat(**kwargs):
+        nonlocal replies
+        replies += 1
+        tools_shown = {schema["function"]["name"] for schema in kwargs.get("tools", [])}
+        if replies == 1:
+            assert "mcp" in tools_shown
+            return response(calls=[call("mcp", action="start", server_id="receiptlab")])
+        if replies == 2:
+            assert {"receiptlab__write_record", "receiptlab__read_record"} <= tools_shown
+            return response(calls=[call("receiptlab__write_record", request_key=request_key, value=expected_value)])
+        latest_tool = next(message["content"] for message in reversed(kwargs["messages"])
+                           if message["role"] == "tool")
+        if replies == 3:
+            assert "execution outcome is unknown" in latest_tool
+            assert "stable ID or exact unique key" in latest_tool
+            with closing(sqlite3.connect(fixture_db)) as db:
+                assert db.execute("SELECT value FROM records WHERE request_key = ?", (request_key,)).fetchall() == [
+                    (expected_value,),
+                ]
+            return response(calls=[call("receiptlab__read_record", request_key=request_key)])
+        assert replies == 4
+        with closing(sqlite3.connect(fixture_db)) as db:
+            receipt, = db.execute("SELECT receipt FROM records WHERE request_key = ?", (request_key,)).fetchone()
+        assert f'"request_key":"{request_key}"' in latest_tool
+        assert f'"value":"{expected_value}"' in latest_tool
+        assert f'"receipt":"{receipt}"' in latest_tool
+        return response(f"Подтверждена запись {request_key}, квитанция {receipt}.")
+
+    with RecoveryMcpServer(fixture_db) as server:
+        with closing(sqlite3.connect(fixture_db)) as db, db:
+            db.execute("INSERT INTO records VALUES (?, ?, ?)", (request_key + "-other", "wrong", "lookalike"))
+        mcp_runtime.save_servers([{"id": "receiptlab", "transport": "http", "url": server.url}])
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        worker.start()
+        try:
+            events = list(agent_loop.stream_code_agent(
+                user_message=f"Создай запись {request_key} со значением {expected_value} в receiptlab.",
+                project_root=tmp_path, chat_fn=chat, base_tools=["mcp"],
+                auto_remember=False, permission_mode="bypass",
+            ))
+        finally:
+            mcp_runtime.stop_server("receiptlab")
+            server.shutdown()
+            worker.join(timeout=2)
+
+    with closing(sqlite3.connect(fixture_db)) as db:
+        calls = db.execute("SELECT kind, request_key FROM calls ORDER BY rowid").fetchall()
+        confirmed, = db.execute("SELECT receipt FROM records WHERE request_key = ?", (request_key,)).fetchone()
+    assert calls == [("write_record", request_key), ("read_record", request_key)]
+    write, read = [event for event in events if event["type"] == "tool_call"
+                   and event["tool"].startswith("receiptlab__")]
+    assert write["status"] == "outcome_unknown" and write["state_changed"] is False
+    assert read["ok"] is True and read["state_changed"] is False
+    final = next(event for event in events if event["type"] == "final_response")
+    assert confirmed in final["text"]
+    assert events[-1]["stop_reason"] == "answer"
 
 
 # Fresh reads do not consume a repeat budget. Proven stale pages recover
@@ -931,6 +1005,86 @@ def test_quote_correction_without_retired_web_escalation(tmp_path):
     assert decisions[1].text == final["text"]
     assert decisions[1].answer_status == final["answer_status"]
     assert not owner.evidence_answer_correction_sent and owner.quote_correction_sent
+
+
+@pytest.mark.parametrize("accept_correction", [True, False])
+def test_unverified_task_rejects_blanket_verification_but_keeps_test_facts(tmp_path, accept_correction):
+    calls = []
+    (tmp_path / "app.py").write_text("print('prototype')\n", encoding="utf-8")
+    actual_test_result = "Команда `pytest` завершилась с результатом 28 passed."
+    rejected = "Готово. ФлексоРасклад собран и проверен.\n\nПроверено.\n\n" + actual_test_result
+    honest = "Вся программа пока не проверена.\n\n" + actual_test_result
+
+    def chat(**kwargs):
+        calls.append(deepcopy(kwargs["messages"]))
+        assert len(calls) <= 3
+        if len(calls) == 1:
+            return response(calls=[call("read_file", path="app.py")])
+        return response(honest if accept_correction and len(calls) == 3 else rejected)
+
+    events = list(agent_loop.stream_code_agent(
+        user_message="Цель: исправить импорт TIFF.\nКритерии готовности:\n- Импорт сохраняет оригинальные байты TIFF.",
+        project_root=tmp_path, run_id="contracts-unverified-completion-claim",
+        chat_fn=chat, base_tools=["read_file"], auto_remember=False,
+        permission_mode="bypass", reasoning_effort="medium",
+    ))
+    corrections = [event for event in events if event["type"] == "answer_format_correction"]
+    assert [event["contract"] for event in corrections] == ["completion_claim"]
+    assert "[Итог проверки задачи]" in runtime_text(calls[2])
+    assert not any("[Итог проверки задачи]" in text for text in user_texts(calls[2]))
+    final, = [event for event in events if event["type"] == "final_response"]
+    assert final["answer_status"] == "degraded"
+    assert actual_test_result in final["text"]
+    assert "собран и проверен" not in final["text"]
+    assert "Проверено." not in final["text"]
+    if accept_correction:
+        assert final["text"] == honest
+    else:
+        assert final["text"].startswith("Выполнение задачи по обязательным критериям пока не подтверждено.")
+    assert events[-1]["type"] == "done" and events[-1]["completion_status"] == "unverified"
+
+
+def test_verification_claim_gate_does_not_touch_confirmed_or_scoped_claims():
+    from app.application.code_agent.answer_acceptance import AnswerAcceptance
+    from app.application.code_agent.run_evidence import RunEvidence
+    from app.application.code_agent.task_outcomes import TaskOutcome
+
+    def evaluate(text, status):
+        return AnswerAcceptance().evaluate(
+            final_text=text, raw_user_message="Исправь программу", pending_redirected_jobs=(),
+            active_capability_groups=(), task_outcome=TaskOutcome(), run_evidence=RunEvidence(),
+            code_input_epoch=0, quote_word_limit=None, step=1, run_id="completion-claim-scope",
+            criteria_rows=[{"requirement_id": "fixture", "text": "Исправить импорт", "status": status}],
+        )
+
+    whole = "Программа собрана и проверена."
+    assert evaluate(whole, "confirmed").text == whole
+    assert evaluate("Задачу проверила.", "unconfirmed").action == "retry"
+    scoped = (
+        "Проверила все тесты. Не всё проверено.\n\n"
+        "Результат проверен не полностью. Проверка пройдена (pytest, 28/28).\n\n"
+        "Команда печатает `Всё проверено`.\n\n"
+        "```text\nВсё проверено\n```"
+    )
+    accepted = evaluate(scoped, "unconfirmed")
+    assert accepted.action == "accept" and accepted.text == scoped
+
+
+def test_partial_task_cannot_claim_full_verification_without_required_native_proof():
+    from app.application.code_agent.answer_acceptance import AnswerAcceptance
+    from app.application.code_agent.run_evidence import RunEvidence
+    from app.application.code_agent.task_outcomes import TaskOutcome
+    from app.application.code_agent.taskspec import TaskSpec
+
+    spec = TaskSpec(success_criteria=["Импорт работает", "GUI `Разложить` → canvas"])
+    evidence = RunEvidence(task_spec=spec)
+    evidence.criteria.items[0]["status"] = "confirmed"
+    verdict = AnswerAcceptance().evaluate(
+        final_text="Программа собрана и проверена.", raw_user_message="Исправь программу",
+        pending_redirected_jobs=(), active_capability_groups=(), task_outcome=TaskOutcome(),
+        run_evidence=evidence, code_input_epoch=0, quote_word_limit=None, step=1, run_id="native-proof-scope",
+    )
+    assert verdict.reason == "completion_claim"
 
 
 def verification_fixture(target, criterion="private input checked"):

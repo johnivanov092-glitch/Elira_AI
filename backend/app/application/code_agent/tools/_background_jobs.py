@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,8 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+
+from elira_common.files import sha256_file
 
 from app.application.code_agent.command_progress import command_digest
 from app.application.code_agent.tools._process_activity import activity_path
@@ -211,6 +214,44 @@ def process_matches(pid: int, expected_identity: str | None) -> bool:
     return True
 
 
+def observe_job_artifact(path: Path) -> dict[str, Any]:
+    """Capture identity only when a regular file stays stable through hashing."""
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        return {"status": "missing"}
+    except OSError:
+        return {"status": "unreadable", "reason": "stat_failed"}
+    if not stat.S_ISREG(before.st_mode):
+        return {"status": "unreadable", "reason": "not_regular_file"}
+    try:
+        digest = sha256_file(path)
+        after = path.lstat()
+    except OSError:
+        return {"status": "unreadable", "reason": "read_failed"}
+    if (before.st_dev, before.st_ino, before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+        after.st_dev, after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns,
+    ):
+        return {"status": "unreadable", "reason": "changed_during_read"}
+    return {"status": "present", "size_bytes": after.st_size, "sha256": digest}
+
+
+def job_artifact_receipt(job_id: str, before: dict[Path, dict[str, Any]]) -> dict[str, Any]:
+    artifacts = []
+    for path, previous in before.items():
+        current = observe_job_artifact(path)
+        if current["status"] != "present":
+            status = current["status"]
+        elif previous["status"] == "missing":
+            status = "new"
+        elif previous["status"] == "unreadable":
+            status = "unreadable"
+        else:
+            status = "unchanged" if current == previous else "changed"
+        artifacts.append({"path": str(path), "status": status, "before": previous, "after": current})
+    return {"attempt_id": job_id, "status": "observed", "artifacts": artifacts}
+
+
 def prepare_job(
     command: str,
     cwd: Path,
@@ -220,6 +261,7 @@ def prepare_job(
     started_at: float,
     command_argv: list[str] | None = None,
     runtime_metadata: dict[str, Any] | None = None,
+    expected_artifacts: list[str] | None = None,
 ) -> dict[str, Any]:
     job_id = uuid.uuid4().hex
     state_dir = _state_dir()
@@ -237,6 +279,8 @@ def prepare_job(
     }
     if command_argv is not None:
         spec["command_argv"] = list(command_argv)
+    if expected_artifacts:
+        spec["expected_artifacts"] = list(expected_artifacts)
     _atomic_json(spec_path, spec)
     prepared = {
         "job_id": job_id,
@@ -271,6 +315,8 @@ def prepare_job(
     }
     if runtime_metadata:
         record["runtime_metadata"] = dict(runtime_metadata)
+    if expected_artifacts:
+        record["expected_artifacts"] = list(expected_artifacts)
     try:
         with _JOURNAL_LOCK:
             journal = _load_journal()
@@ -386,7 +432,7 @@ def _result_for(record: dict[str, Any]) -> dict[str, Any] | None:
 
 def _apply_result(record: dict[str, Any], result: dict[str, Any]) -> bool:
     changed = False
-    for key in ("status", "exit_code", "finished_at", "error", *TEST_EXIT_FIELDS, "test_progress"):
+    for key in ("status", "exit_code", "finished_at", "error", *TEST_EXIT_FIELDS, "test_progress", "artifact_receipt"):
         value = result.get(key)
         if key in result and (key not in record or record[key] != value):
             record[key] = value

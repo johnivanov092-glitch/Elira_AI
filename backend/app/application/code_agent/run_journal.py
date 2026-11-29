@@ -43,6 +43,7 @@ _TOKEN_METRIC_KEYS = re.compile(
 )
 _MAX_STRING = 40_000
 _MAX_MODEL_HISTORY_BYTES = 16 * 1024 * 1024
+_MAX_RESULT_TAIL_BYTES = 8 * 1024 * 1024
 
 
 @dataclass
@@ -89,6 +90,9 @@ def _clean(value: Any, *, key: str = "", bound_strings: bool = True) -> Any:
 
 def sanitize_event(event: dict[str, Any]) -> dict[str, Any]:
     """Redact display output; Workflow schemas and opaque refs are control data."""
+    if event.get("type") == "final_response":
+        # The live and replayed answer must use the same redaction and text.
+        return _clean(event, bound_strings=False)
     cleaned = dict(event)
     for field in ("result", "old_content", "new_content", "evidence", "error", "established_facts", "recent_tool_output", "sources", "citations", "workflow_input", "engine_warnings", "query_sources"):
         if field in cleaned:
@@ -713,12 +717,13 @@ class RunJournal:
         self._write_health("running")
 
     def append_event(self, event: dict[str, Any]) -> None:
-        record = {"timestamp": _utc_now(), "run_id": self.run_id, **_clean(event)}
-        self._append_jsonl(self.events_path, record)
         event_type = str(event.get("type") or "")
+        record = {"timestamp": _utc_now(), "run_id": self.run_id,
+                  **_clean(event, bound_strings=event_type != "final_response")}
+        self._append_jsonl(self.events_path, record)
         if event_type == "skills_changed":
             self._state["active_skills"] = _clean(event.get("active_skills") or [])
-        for field in ("task_outcome", "command_progress", "persistence_policy", "task_spec"):
+        for field in ("task_outcome", "command_progress", "persistence_policy", "task_spec", "verification_proofs"):
             if isinstance(event.get(field), dict):
                 self._state[field] = _clean(event[field])
         if type(event.get("code_input_epoch")) is int:
@@ -890,6 +895,75 @@ class RunJournal:
         manual resume's status."""
         record = {"timestamp": _utc_now(), "run_id": self.run_id, **_clean(event)}
         self._append_jsonl(self.events_path, record)
+
+    def record_delivery_result(self, attempt: int, *, done: dict[str, Any] | None = None,
+                               has_answer: bool = False) -> None:
+        """Keep the public delivery boundary and terminal event in the same journal."""
+        event = {"timestamp": _utc_now(), "run_id": self.run_id, "attempt": attempt}
+        if done is None:
+            event["type"] = "result_started"
+        else:
+            event.update(type="result_published", done=_clean(done, bound_strings=False), has_answer=has_answer)
+        self._append_jsonl(self.events_path, event)
+
+    def delivery_result(self, session_id: str, attempt: int) -> tuple[dict[str, Any], str | None]:
+        """Read a delivery for this chat without opening state.json of an active writer."""
+        with _LEASE_LOCK:
+            live = _ACTIVE_JOURNALS.get((self.runs_root, self.run_id))
+            if live is None and self.lock_path.exists():
+                return {"status": "pending"}, None
+            if live is None and (self.run_dir.resolve() != self.run_dir
+                                or self.state_path.resolve() != self.state_path
+                                or self.events_path.resolve() != self.events_path):
+                raise PermissionError("run journal path is out of scope")
+            state = live.state if live is not None else self.load(self.run_id, runs_root=self.runs_root).state
+            request = state.get("request")
+            if live is not None and not isinstance(request, dict):
+                return {"status": "pending"}, None  # Run start still acquiring its state.
+            if (state.get("run_id") != self.run_id or not isinstance(request, dict)
+                    or request.get("session_id") != session_id):
+                raise PermissionError("run does not belong to this session")
+            project_root = str(request.get("project_root") or ".")
+            if live is not None:
+                return {"status": "pending"}, project_root
+        return self._read_delivery_result(attempt), project_root
+
+    def _read_delivery_result(self, attempt: int) -> dict[str, Any]:
+        interrupted: dict[str, Any] = {"status": "interrupted"}
+        with self.events_path.open("rb") as stream:
+            end = stream.seek(0, os.SEEK_END)
+            start = max(0, end - _MAX_RESULT_TAIL_BYTES)
+            stream.seek(start)
+            payload = stream.read(end - start)
+        if start:
+            payload = payload.partition(b"\n")[2]
+        published: dict[str, Any] | None = None
+        markers = (b'"type":"result_published"', b'"type":"result_started"',
+                   b'"type":"final_response"', b'"type":"run_resumed"', b'"type":"run_started"')
+        for line in reversed(payload.splitlines()):
+            if not any(marker in line for marker in markers):
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or row.get("run_id") != self.run_id:
+                continue
+            kind = row.get("type")
+            if kind == "result_published" and published is None:
+                done = row.get("done")
+                if (row.get("attempt") != attempt or not isinstance(done, dict)
+                        or done.get("type") != "done" or done.get("run_id") != self.run_id):
+                    break
+                published = {"status": "terminal", "done": done}
+                if not row.get("has_answer"):
+                    return published
+            elif kind == "final_response" and published is not None:
+                row.pop("timestamp", None)
+                return {**published, "final_response": row}
+            elif kind in {"result_started", "run_resumed", "run_started"}:
+                break
+        return interrupted
 
     def record_terminal_event(self, event: dict[str, Any]) -> None:
         """Lock-held TERMINAL write for a supervisor acting BETWEEN slices (no

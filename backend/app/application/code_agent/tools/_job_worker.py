@@ -60,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         launch_path = Path(str(spec["launch_path"]))
         result_path = Path(str(spec["result_path"]))
         log_path = Path(spec["log_path"]) if spec.get("log_path") else None
+        expected_artifacts = [Path(path) for path in spec.get("expected_artifacts", ())]
     except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
         print(f"ERROR: invalid durable job spec: {exc}", flush=True)
         return 2
@@ -70,7 +71,9 @@ def main(argv: list[str] | None = None) -> int:
     if str(backend_root) not in sys.path:
         sys.path.insert(0, str(backend_root))
     try:
-        from app.application.code_agent.tools._background_jobs import process_identity
+        from app.application.code_agent.tools._background_jobs import (
+            job_artifact_receipt, observe_job_artifact, process_identity,
+        )
         from app.application.code_agent.tools._process_activity import activity_baseline, wait_with_tree_activity
         from app.application.code_agent.tools._test_process_exit import TestExitObserver
         from app.application.code_agent.tools._test_receipt import (
@@ -102,12 +105,14 @@ def main(argv: list[str] | None = None) -> int:
     exit_code: int | None = None
     error: str | None = None
     test_outcome: dict[str, Any] = {}
+    artifact_receipt = None
     events_path = test_events_path(result_path)
     observer = TestExitObserver(events_path) if may_run_tests(command, Path(cwd)) else None
     try:
         if observer is not None:
             observer.start()
         baseline = activity_baseline(log_path)
+        artifacts_before = {path: observe_job_artifact(path) for path in expected_artifacts}
         child = subprocess.Popen(
             command_argv if command_argv is not None else command,
             shell=command_argv is None,
@@ -123,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         except Exception:  # noqa: BLE001 - observation cannot change command execution
             shell_code = child.wait()
+        if artifacts_before:
+            artifact_receipt = job_artifact_receipt(job_id, artifacts_before)
         test_outcome = observer.finish(shell_code) if observer is not None else {}
         exit_code = test_outcome.get("exit_code", shell_code)
         if test_outcome and test_outcome["test_exit_code"] is None:
@@ -149,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
             "finished_at": time.time(),
             "error": error,
             **test_outcome,
+            **({"artifact_receipt": artifact_receipt} if artifact_receipt else {}),
         },
     )
     return exit_code if exit_code is not None and 0 <= exit_code <= 255 else 1

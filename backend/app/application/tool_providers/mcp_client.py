@@ -93,6 +93,10 @@ class McpError(Exception):
     response, server crash). The MCP **provider** wraps these into
     `{"text": "ERROR: ..."}` so they never bubble out of dispatch."""
 
+    def __init__(self, message: str, *, outcome_unknown: bool = False) -> None:
+        super().__init__(message)
+        self.outcome_unknown = outcome_unknown
+
 
 @dataclass
 class _PendingRequest:
@@ -417,13 +421,26 @@ class McpClient:
             {"name": tool_name, "arguments": arguments or {}},
             timeout=None,
         )
+        if response.get("id") == -1:
+            detail = (response.get("error") or {}).get("message", "server disconnected")
+            raise McpError(detail, outcome_unknown=True)
+        if (
+            response.get("jsonrpc") != JSONRPC_VERSION
+            or ("result" in response) == ("error" in response)
+        ):
+            raise McpError("invalid JSON-RPC reply to MCP tool", outcome_unknown=True)
         if "error" in response:
             err = response["error"] or {}
+            if not isinstance(err, dict):
+                raise McpError("invalid JSON-RPC error from MCP tool", outcome_unknown=True)
             raise McpError(
                 f"server rejected tools/call({tool_name!r}): "
                 f"{err.get('message', '?')} (code {err.get('code', '?')})"
             )
-        return response.get("result", {}) or {}
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise McpError("invalid MCP tool result", outcome_unknown=True)
+        return result
 
     # ── Internals ───────────────────────────────────────────────
 
@@ -450,7 +467,10 @@ class McpClient:
                 proc.stdin.write(line)
                 proc.stdin.flush()
             except (BrokenPipeError, OSError) as exc:
-                raise McpError(f"failed to write to server stdin: {exc}")
+                raise McpError(
+                    f"failed to write to server stdin: {exc}",
+                    outcome_unknown=payload.get("method") == "tools/call",
+                ) from exc
 
     def _request(
         self,
@@ -551,7 +571,7 @@ class McpClient:
             if not isinstance(msg, dict):
                 continue
             rid = msg.get("id")
-            if isinstance(rid, int):
+            if type(rid) is int:
                 with self._pending_lock:
                     pending = self._pending.get(rid)
                 if pending is not None:

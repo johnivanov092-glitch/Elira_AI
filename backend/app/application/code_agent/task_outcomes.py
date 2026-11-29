@@ -1,8 +1,6 @@
-"""Run-owned facts about the task: the user's contract, file publications, answer checks.
+"""Run-owned facts about the task: the user's contract, file publications, and result.
 
-No request classifier or executor lives here. RunJournal owns durable state.
-The model declares nothing here (task_decide/result_verify were removed on
-John's decision 2026-10-07): facts come from tools and from the user's message.
+RunJournal owns durable state. Facts come from tools and the user's message.
 """
 from __future__ import annotations
 from elira_common.files import sha256_file as file_digest
@@ -14,6 +12,9 @@ import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+
+from app.application.code_agent.run_evidence import RunEvidence
+from app.application.code_agent.taskspec import PROOF_FIELDS, CriteriaTracker, requires_native_proof
 
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,9 @@ def _requirements(values: Any) -> list[dict[str, Any]]:
         if identifier in result:
             raise ValueError("Duplicate requirement id")
         result[identifier] = {"id": identifier, "text": text, "mandatory": mandatory}
+        if requires_native_proof(value):
+            result[identifier].update({key: value[key] for key in PROOF_FIELDS
+                                       if isinstance(value.get(key), str)})
     return list(result.values())
 
 
@@ -128,8 +132,6 @@ class TaskOutcome:
                            (saved.get("deliveries") or {}).items() if isinstance(receipt, dict)}
         self.delivery_attempts = list(saved.get("delivery_attempts") or [])
         self.contract = dict(saved.get("contract") or {})
-        # A prior candidate answer is diagnostic only, never restored as a pass.
-        self.answer_verification: dict[str, Any] = {}
 
     @property
     def artifact_contract_seen(self) -> bool:
@@ -139,8 +141,7 @@ class TaskOutcome:
     def snapshot(self) -> dict[str, Any]:
         return {"sources": self.sources,
                 "deliveries": self.deliveries,
-                "delivery_attempts": self.delivery_attempts, "contract": self.contract,
-                "answer_verification": self.answer_verification}
+                "delivery_attempts": self.delivery_attempts, "contract": self.contract}
 
     def set_contract(self, goal: str, requirements: list[dict[str, Any]]) -> None:
         requirements = _requirements(requirements)
@@ -155,34 +156,36 @@ class TaskOutcome:
         self.contract = {**self.contract, "revision": int(self.contract.get("revision", 0)) + 1,
                          "clarifications": [*self.contract.get("clarifications", []), text]}
 
-    def verify_answer(self, answer: str, evidence: Any, epoch: int, *,
-                      persistence_policy: dict[str, Any] | None = None,
-                      user_request: str | None = None) -> dict[str, Any]:
-        # Domain-specific source checks are performed by the mutable skill.
-        # Preserve the journal contract without inventing a core attestation.
-        self.answer_verification = {}
-        return {}
+    def completion(self, evidence: RunEvidence, *, interrupted: bool = False,
+                   result_incomplete: bool = False, criteria_rows: list[dict] | None = None) -> dict[str, Any]:
+        """Project the check results once for answer acceptance and terminal consumers."""
+        evidence.refresh_criterion_checks()
+        observed = evidence.criteria.report() if criteria_rows is None else criteria_rows
+        rows = {row["requirement_id"]: dict(row) for row in observed}
+        for requirement in self.contract.get("requirements", []):
+            identifier = requirement["id"]
+            row = rows.get(identifier)
+            proof = {key: requirement[key] for key in PROOF_FIELDS if key in requirement}
+            if (row is None or row["text"] != requirement["text"]
+                    or (requires_native_proof(proof) and any(row.get(key) != value for key, value in proof.items()))):
+                # A requirement retained from an older journal can be absent
+                # from the current spec. It still needs evidence for its text.
+                row = {"requirement_id": identifier, "text": requirement["text"],
+                       "status": "unconfirmed", "verifier": None, "evidence": None, **proof}
+                rows[identifier] = row
+            row["conditional"] = not requirement.get("mandatory", True)
 
-
-    def missing_requirements(self, epoch: int, criteria_rows: list[dict] | None = None, *,
-                             answer_verification: dict | None = None, answer: str | None = None) -> list[dict]:
-        """Mandatory requirements the runtime did not confirm, plus unmet user conditions."""
-        requirements = {item["id"]: item for item in self.contract.get("requirements", [])}
-        statuses = {item["requirement_id"]: item.get("status") for item in criteria_rows or []
-                    if item.get("requirement_id") in requirements
-                    and item.get("text") == requirements[item["requirement_id"]]["text"]}
-        missing = [{**item, "status": statuses.get(item["id"], "unconfirmed")}
-                   for item in self.contract.get("requirements", [])
-                   if item.get("mandatory", True) and statuses.get(item["id"]) != "confirmed"]
-        receipt = answer_verification or {}
-        if (answer is not None and receipt == self.answer_verification
-                and receipt.get("answer_sha256") == hashlib.sha256(answer.encode("utf-8")).hexdigest()
-                and receipt.get("input_version") == self.version(epoch)):
-            missing.extend({"id": "user:" + check["field"], "text": "Условие пользователя: "
-                            + check["field"] + " = " + json.dumps(check["value"], ensure_ascii=False),
-                            "mandatory": True, "status": "unconfirmed"}
-                           for check in receipt.get("user_constraint_checks", []) if not check["passed"])
-        return missing
+        criteria = list(rows.values())
+        if not interrupted:
+            for row in criteria:
+                if row.get("conditional") and row["status"] in {"unconfirmed", "failed"}:
+                    row["status"] = "skipped"
+        status = CriteriaTracker.completion_status_for(criteria)
+        if (interrupted or result_incomplete) and status in {"confirmed", "none"}:
+            status = "partial"
+        return {"completion_status": status, "criteria": criteria,
+                "criteria_confirmed": status == "confirmed",
+                "partial": status in {"partial", "unverified", "failed"}}
 
 
     def refresh_deliveries(self) -> bool:
@@ -294,8 +297,3 @@ class TaskOutcome:
                            for item in self.deliveries.values()]},
             ensure_ascii=False, sort_keys=True,
         )
-
-    def version(self, epoch: int) -> str:
-        """Identity of the answer-check inputs: the code epoch and the user's contract."""
-        version: list[Any] = [epoch, self.contract] if self.contract else [epoch]
-        return hashlib.sha256(json.dumps(version, sort_keys=True).encode()).hexdigest()

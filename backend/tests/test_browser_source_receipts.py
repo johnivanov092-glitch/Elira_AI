@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -64,6 +65,61 @@ def test_failed_empty_or_incomplete_browser_never_issues_successful_excerpts(ren
     if actions:
         assert out["error"] == "browser_actions_incomplete"
         assert out["verifier"] is True and out["evidence"] == "TITLE: Form\nNo change"
+
+
+@pytest.mark.parametrize("selector_missing, matches, read_error", [(True, 1, False), (False, 2, False),
+                                                                   (False, 1, False), (False, 1, True)])
+def test_browser_observes_explicit_precondition_and_each_action(monkeypatch, selector_missing, matches, read_error) -> None:
+    class SelectorTimeout(Exception):
+        pass
+
+    locator = SimpleNamespace(count=AsyncMock(return_value=matches), click=AsyncMock())
+    final_url = "https://example.org/actual"
+    page = SimpleNamespace(
+        url=final_url,
+        goto=AsyncMock(return_value=SimpleNamespace(status=200, headers={})),
+        wait_for_selector=AsyncMock(side_effect=SelectorTimeout if selector_missing else None),
+        wait_for_timeout=AsyncMock(),
+        get_by_role=lambda *args, **kwargs: locator,
+        inner_text=AsyncMock(return_value="The DOM at the time of capture", side_effect=RuntimeError if read_error else None),
+        title=AsyncMock(return_value="Form"),
+    )
+    browser = SimpleNamespace(new_page=AsyncMock(return_value=page), close=AsyncMock())
+    context = AsyncMock()
+    context.__aenter__.return_value = SimpleNamespace(chromium=SimpleNamespace(launch=AsyncMock(return_value=browser)))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", SimpleNamespace(
+        TimeoutError=SelectorTimeout,
+        async_playwright=lambda: context,
+    ))
+    monkeypatch.setattr("webskill.application.web.ssrf_guard.check_ssrf", lambda *args, **kwargs: None)
+    result = _web.tool_browser(url=final_url, wait_selector="#ready", actions=[{"click": "Go"}, {"wait": 0}])
+    steps = result["observation"]["actions"]
+    if not read_error:
+        assert "The DOM at the time of capture" in result["evidence"]
+    browser.close.assert_awaited_once()
+    if selector_missing:
+        assert result["observation"]["wait"]["status"] == "timeout"
+        assert result["error"] == "browser_wait_unconfirmed"
+        assert result["verifier"] is False
+        assert [step["status"] for step in steps] == ["skipped", "skipped"]
+        locator.click.assert_not_awaited()
+    elif matches == 2:
+        assert result["error"] == "browser_actions_incomplete"
+        assert steps[0]["matches"] == 2
+        assert [step["status"] for step in steps] == ["ambiguous_target", "skipped"]
+        locator.click.assert_not_awaited()
+    else:
+        assert result["observation"]["wait"]["status"] == "matched"
+        assert result["interacted"] is not read_error
+        assert result["ok"] is not read_error
+        assert [step["status"] for step in steps] == ["completed", "completed"]
+        locator.click.assert_awaited_once()
+        if read_error:
+            assert result["error"] == "browser_observation_failed"
+            assert result["observation"]["dom_read_error"] == "RuntimeError"
+    if selector_missing or matches != 1 or read_error:
+        assert result["ok"] is False
+        assert result["sources"] == []
 
 
 def test_browser_sources_use_existing_evidence_and_restore_with_links() -> None:

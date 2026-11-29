@@ -407,7 +407,10 @@ class McpHttpClient:
             or ("result" in response) == ("error" in response)
             or not isinstance(response.get("result") if "result" in response else response.get("error"), dict)
         ):
-            raise McpError(f"invalid or mismatched JSON-RPC response to {method!r}")
+            raise McpError(
+                f"invalid or mismatched JSON-RPC response to {method!r}",
+                outcome_unknown=method == "tools/call",
+            )
         return response
 
     def _request_result(
@@ -465,7 +468,8 @@ class McpHttpClient:
                 if payload.get("method") == "tools/call":
                     raise McpError(
                         "tools/call transport failed; execution outcome is unknown. "
-                        "Check the remote state before repeating the action."
+                        "Check the remote state before repeating the action.",
+                        outcome_unknown=True,
                     ) from exc
                 last_exc = exc
                 logger.debug("mcp http transport error (attempt %d): %s", attempt + 1, exc)
@@ -510,7 +514,11 @@ class McpHttpClient:
                     continue
                 if payload.get("method") == "tools/call":
                     provider_stage(f"MCP HTTP: заголовки ответа {resp.status_code} получены, чтение результата.")
-                return self._handle_response(resp, expect_response=expect_response)
+                return self._handle_response(
+                    resp,
+                    expect_response=expect_response,
+                    awaiting_tool_result=payload.get("method") == "tools/call",
+                )
             finally:
                 resp.close()
         raise McpError(f"too many redirects (>{MAX_REDIRECTS}) starting at {self._url!r}")
@@ -520,6 +528,7 @@ class McpHttpClient:
         resp: httpx.Response,
         *,
         expect_response: bool,
+        awaiting_tool_result: bool = False,
     ) -> Optional[dict[str, Any]]:
         # Capture a session id the server may assign on initialize.
         sid = resp.headers.get("mcp-session-id")
@@ -529,13 +538,24 @@ class McpHttpClient:
         if resp.status_code == 202:
             # Accepted with no body — valid for a notification.
             if expect_response:
-                raise McpError("server accepted the request without a JSON-RPC result; execution outcome is unknown")
+                raise McpError(
+                    "server accepted the request without a JSON-RPC result; execution outcome is unknown",
+                    outcome_unknown=awaiting_tool_result,
+                )
             return None
         if resp.status_code >= 400:
-            raise McpError(f"http {resp.status_code} from server")
+            raise McpError(
+                f"http {resp.status_code} from server",
+                outcome_unknown=awaiting_tool_result and resp.status_code >= 500,
+            )
 
         content_type = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
-        raw = self._read_bounded(resp)
+        try:
+            raw = self._read_bounded(resp)
+        except McpError as exc:
+            if not awaiting_tool_result:
+                raise
+            raise McpError(str(exc), outcome_unknown=True) from exc
 
         if content_type == "text/event-stream":
             message = self._parse_sse(raw)
@@ -543,12 +563,16 @@ class McpHttpClient:
             try:
                 message = json.loads(raw) if raw.strip() else None
             except json.JSONDecodeError as exc:
-                raise McpError(f"invalid JSON from server: {exc}")
+                raise McpError(
+                    f"invalid JSON from server: {exc}", outcome_unknown=awaiting_tool_result,
+                ) from exc
 
         if not expect_response:
             return None
         if not isinstance(message, dict):
-            raise McpError("server returned no JSON-RPC response object")
+            raise McpError(
+                "server returned no JSON-RPC response object", outcome_unknown=awaiting_tool_result,
+            )
         return message
 
     @staticmethod

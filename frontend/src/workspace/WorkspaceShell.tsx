@@ -199,13 +199,18 @@ export default function WorkspaceShell() {
 
   useEffect(() => {
     let alive = true;
-    waitForBackend(20, 1500).then((ok) => { if (alive) setConnected(ok); });
+    const reportHealth = (ok: boolean) => {
+      if (!alive) return;
+      setConnected(ok);
+      if (ok) bg.recoverDisconnectedRuns();
+    };
+    waitForBackend(20, 1500).then(reportHealth);
     // Keep the connection indicator live: re-check /health periodically so a
     // backend that dies mid-session flips to "disconnected" instead of showing
     // "connected" forever (FIX-13). waitForBackend(1, 0) is a single 4s-bounded
     // probe (WebView2-safe manual AbortController).
     const id = setInterval(() => {
-      waitForBackend(1, 0).then((ok) => { if (alive) setConnected(ok); });
+      waitForBackend(1, 0).then(reportHealth);
     }, 15_000);
     return () => { alive = false; clearInterval(id); };
   }, []);

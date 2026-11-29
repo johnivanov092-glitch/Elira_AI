@@ -36,7 +36,15 @@ def _test_event(line: bytes) -> tuple[str, dict] | None:
     if row.get("kind") == "test_finish":
         message = _text(row.get("message"), 1024)
         if message:
-            return "test_error", {**detail, "message": message}
+            result = {**detail, "message": message}
+            for key, limit in (("name", 512), ("phase", 32), ("failure_file", 1024)):
+                value = _text(row.get(key), limit)
+                if value:
+                    result[key] = value
+            line_number = row.get("failure_line")
+            if type(line_number) is int and 0 < line_number < 2**31:
+                result["failure_line"] = line_number
+            return "test_error", result
     return None
 
 

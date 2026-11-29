@@ -200,8 +200,9 @@ def test_script_limit_is_what_fits_the_windows_ssh_command(devices, tmp_path, mo
 def local_pc(devices, tmp_path, monkeypatch):
     """probe() and _execute() as they are, through the provider; ssh.exe is replaced by local PowerShell 5.1."""
     _keys(tmp_path, monkeypatch)
-    target = {**support.target(DEVICE), "hostname": os.environ.get("COMPUTERNAME", "")}
-    monkeypatch.setattr(support, "target", lambda device: target)
+    # The local child stands in for the fixture PC, even under a test runner
+    # that starts without the workstation's COMPUTERNAME.
+    monkeypatch.setenv("COMPUTERNAME", support.target(DEVICE)["hostname"])
     popen = subprocess.Popen
 
     def local_ssh(argv, **kwargs):

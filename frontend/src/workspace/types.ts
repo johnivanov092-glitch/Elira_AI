@@ -53,6 +53,8 @@ export type AgentTurnData = {
   /** Per-criterion verification state for the task panel. */
   criteria?: CriterionState[];
   runId?: string;
+  /** A disconnected stream may still have an unpublished client result. */
+  recoveryAttempt?: number;
   runControlState?: RunControlState;
   cancelError?: string | null;
   resumable?: boolean;

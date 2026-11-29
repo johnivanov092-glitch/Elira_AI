@@ -374,15 +374,12 @@ def _stream_code_agent_core(
                               for message in initial_turn.messages)
         _last_web_step = 0  # step of the latest web tool call, dispatched or refused
         _lookup_step = 0  # step at which the current documentation lookup began
-        # Bind the completion contract to THIS run's spec/source so every terminal
-        # done event carries uniform task-state (FIX-1/8).
-        def _completion_fields(crit, *, terminated_incomplete: bool = False) -> dict:
-            cs = crit.completion_status()
+        def _completion_fields(completion: dict | None = None, *,
+                               terminated_incomplete: bool = False) -> dict:
+            if completion is None:
+                completion = task_outcome.completion(run_evidence, interrupted=terminated_incomplete)
             return {
-                "completion_status": cs,
-                "criteria": crit.report(),
-                "criteria_confirmed": cs == "confirmed",  # compat mirror only (FIX-6)
-                "partial": terminated_incomplete or cs in ("partial", "unverified", "failed"),
+                **completion,
                 "task_spec": taskspec_report(task_spec) if task_spec else None,
                 "task_spec_source": task_spec_source,
             }
@@ -392,7 +389,7 @@ def _stream_code_agent_core(
                 "type": "done", "ok": False, "steps": step,
                 "stop_reason": "error", "answer_status": "degraded",
                 "error": error, "error_code": error_code, "resumable": True,
-                **_completion_fields(criteria, terminated_incomplete=True),
+                **_completion_fields(terminated_incomplete=True),
                 "completion_status": "partial", "criteria_confirmed": False,
             }
         yield {
@@ -450,11 +447,6 @@ def _stream_code_agent_core(
         pending_provider: ProviderCall | None = None
         last_provider_observation = ""
 
-        # TaskSpec per-criterion state (Ph7.4/7.5): DONE is decided by verifiers,
-        # not the model's word. Each criterion is unconfirmed → confirmed (a matching
-        # verifier passed) / failed (matching verifier red). completion_status is a
-        # deterministic function of this — kept SEPARATE from runtime `ok`. We never
-        # burn an extra LLM turn to nag; unconfirmed criteria are reported at finalize.
         durable_state: dict[str, Any] = {}
         try:
             from app.application.code_agent.run_journal import RunJournal
@@ -470,8 +462,8 @@ def _stream_code_agent_core(
             turn_context.original_goal = str(request.get("memory_query") or request.get("user_message") or raw_user_message)
             turn_context.clarifications = list((durable_state.get("task_outcome") or {}).get("contract", {}).get("clarifications", []))
         observations = RunObservations(task_spec=task_spec, durable_state=durable_state,
-                                       resume=resume, initial_sources=initial_sources)
-        run_evidence, criteria = observations.evidence, observations.criteria
+                                       resume=resume, initial_sources=initial_sources, project_root=root)
+        run_evidence = observations.evidence
         if resume:
             acceptance.web_source_correction_sent = durable_state.get("web_source_correction_sent") is True
         task_outcome, command_progress = observations.outcome, observations.commands
@@ -511,7 +503,7 @@ def _stream_code_agent_core(
                 yield {
                     "type": "done", "ok": False, "steps": 0,
                     "stop_reason": "cancelled", "error": "Cancelled by user",
-                    **_completion_fields(criteria, terminated_incomplete=True),
+                    **_completion_fields(terminated_incomplete=True),
                 }
                 return
             yield {"type": "planning_started", "run_id": rid}
@@ -564,7 +556,7 @@ def _stream_code_agent_core(
                 yield {
                     "type": "done", "ok": False, "steps": 0,
                     "stop_reason": "cancelled", "error": "Cancelled by user",
-                    **_completion_fields(criteria, terminated_incomplete=True),
+                    **_completion_fields(terminated_incomplete=True),
                 }
                 return
             if plan is None or not plan.is_valid():
@@ -648,7 +640,7 @@ def _stream_code_agent_core(
                     "steps": step - 1,
                     "stop_reason": "cancelled",
                     "error": "Cancelled by user",
-                    **_completion_fields(criteria, terminated_incomplete=True),
+                    **_completion_fields(terminated_incomplete=True),
                 }
                 return
 
@@ -675,7 +667,7 @@ def _stream_code_agent_core(
             except Exception:
                 checklist_items = []
             turn_context.update_task_state(
-                task_spec=task_spec, criteria_rows=criteria.report(), checklist_items=checklist_items,
+                task_spec=task_spec, criteria_rows=run_evidence.criteria.report(), checklist_items=checklist_items,
                 mutated_files=mutated_files, verifications=verification_log,
                 failed_attempts=[*durable_failures, *(call for call in call_log if call.endswith("error"))],
             )
@@ -765,7 +757,7 @@ def _stream_code_agent_core(
                         "steps": step - 1,
                         "stop_reason": "cancelled",
                         "error": "Cancelled by user",
-                        **_completion_fields(criteria, terminated_incomplete=True),
+                        **_completion_fields(terminated_incomplete=True),
                     }
                     return
                 if exc.usage is not None:
@@ -785,7 +777,7 @@ def _stream_code_agent_core(
                     "resumable": not terminal_budget,
                     "error_code": "context_budget_exceeded",
                     "error": str(exc),
-                    **_completion_fields(criteria, terminated_incomplete=True),
+                    **_completion_fields(terminated_incomplete=True),
                 }
                 return
             if cancel_event.is_set():
@@ -795,7 +787,7 @@ def _stream_code_agent_core(
                     "steps": step - 1,
                     "stop_reason": "cancelled",
                     "error": "Cancelled by user",
-                    **_completion_fields(criteria, terminated_incomplete=True),
+                    **_completion_fields(terminated_incomplete=True),
                 }
                 return
             if _compacted:
@@ -864,7 +856,7 @@ def _stream_code_agent_core(
                         "steps": step,
                         "stop_reason": "cancelled",
                         "error": "Cancelled by user",
-                        **_completion_fields(criteria, terminated_incomplete=True),
+                        **_completion_fields(terminated_incomplete=True),
                     }
                     return
                 llm_duration_ms = int((time.monotonic() - llm_start) * 1000)
@@ -895,7 +887,7 @@ def _stream_code_agent_core(
                     "steps": step - 1,
                     "stop_reason": "error",
                     "error": str(exc),
-                    **_completion_fields(criteria, terminated_incomplete=True),
+                    **_completion_fields(terminated_incomplete=True),
                 }
                 return
 
@@ -907,7 +899,7 @@ def _stream_code_agent_core(
                     "steps": step,
                     "stop_reason": "cancelled",
                     "error": "Cancelled by user",
-                    **_completion_fields(criteria, terminated_incomplete=True),
+                    **_completion_fields(terminated_incomplete=True),
                 }
                 return
 
@@ -1049,7 +1041,6 @@ def _stream_code_agent_core(
                     active_capability_groups=activation.capability_groups,
                     task_outcome=task_outcome, run_evidence=run_evidence,
                     code_input_epoch=observations.code_input_epoch,
-                    criteria_rows=criteria.report(),
                     persistence_policy=run_persistence_policy(rid),
                     quote_word_limit=quote_word_limit, durable_task=str(durable_state.get("task") or ""),
                     step=step, run_id=rid, device_tools=device_tools, called_tools=called_before,
@@ -1077,7 +1068,6 @@ def _stream_code_agent_core(
                 if answer_decision.restore_context:
                     turn_context.restore_earlier_turns()
                 final_text, status_report = split_status_report(final_text)
-                criteria.finalize_conditionals()
                 # Background processes are reported, never auto-stopped on a healthy
                 # final answer. Explicit run_server(stop) or Workflow Stop owns
                 # termination.
@@ -1159,7 +1149,7 @@ def _stream_code_agent_core(
                     "error": None,
                     "established_facts": _facts,
                     "recent_tool_output": _recent_digest,
-                    **_completion_fields(criteria),
+                    **_completion_fields(answer_decision.completion),
                 }
                 return
 
@@ -1365,7 +1355,7 @@ def _stream_code_agent_core(
                                 _history_checkpoint(turn_context.messages)
                         yield {**workflow_result.terminal,
                                "command_progress": command_progress.snapshot(),
-                               **_completion_fields(criteria, terminated_incomplete=True)}
+                               **_completion_fields(terminated_incomplete=True)}
                         return
                     turn_context.messages.append({"role": "tool", "content": workflow_result.tool_text, "name": name})
                     tool_round_trips += 1
@@ -1467,7 +1457,7 @@ def _stream_code_agent_core(
                             _history_checkpoint(turn_context.messages)
                     yield {**execution.terminal,
                            "command_progress": command_progress.snapshot(),
-                           **_completion_fields(criteria, terminated_incomplete=True)}
+                           **_completion_fields(terminated_incomplete=True)}
                     return
                 _exec_result = execution.result
                 tool_meta = _exec_result.output
@@ -1494,7 +1484,7 @@ def _stream_code_agent_core(
                                 _history_checkpoint(turn_context.messages)
                         yield {**workflow_result.terminal,
                                "command_progress": command_progress.snapshot(),
-                               **_completion_fields(criteria, terminated_incomplete=True)}
+                               **_completion_fields(terminated_incomplete=True)}
                         return
                     turn_context.messages.append({"role": "tool", "content": workflow_result.tool_text, "name": name})
                     tool_round_trips += 1
@@ -1628,7 +1618,7 @@ def _stream_code_agent_core(
                     "job_id", "log_path", "recovered",
                     "shell_exit_code", "test_exit_code", "test_exit_source", "test_pid", "test_progress",
                     "tree_activity", "event_cursor", "wake_reason", "wake_event",
-                    "command", "cwd", "command_sha256", "output_sha256", "attempt_id",
+                    "command", "cwd", "command_sha256", "output_sha256", "attempt_id", "artifact_receipt",
                     "source_path", "source_sha256", "execution_id", "receipt_path",
                     "execution_status", "semantic_status",
                     "backgrounded", "redirected_from", "redirect_reason",
@@ -1673,6 +1663,14 @@ def _stream_code_agent_core(
                 if _skill_snapshot_changed:
                     yield {"type": "skills_changed", "step": step,
                            "active_skills": turn_context.skills.snapshots()}
+                observations.complete_result(
+                    name=name, args=parsed_args, output=tool_meta, status=_exec_result.status,
+                    text=text_result, ok=_tool_ok, state_changed=_state_changed,
+                    verification=task_state_verification,
+                )
+                verification_proofs = run_evidence.verification_snapshot()
+                if any(verification_proofs.values()):
+                    event["verification_proofs"] = verification_proofs
                 yield event
                 tool_round_trips += 1
                 _hint = _short_arg_hint(parsed_args)
@@ -1716,11 +1714,6 @@ def _stream_code_agent_core(
                 )
                 if _unchanged_read:
                     _fact = None
-                observations.complete_result(
-                    name=name, args=parsed_args, output=tool_meta, status=_exec_result.status,
-                    text=text_result, ok=_tool_ok, state_changed=_state_changed,
-                    verification=task_state_verification,
-                )
                 if _unchanged_read and recovery_context:
                     _unchanged_read += "\n\n" + recovery_context
                 _tool_message = {"role": "tool", "content": _unchanged_read or _tool_content, "name": requested_name,

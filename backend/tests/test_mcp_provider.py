@@ -355,6 +355,47 @@ class ProviderDispatchTest(McpProviderTestBase):
         self.assertIn("hit 1", result["text"])
         self.assertIn("hit 2", result["text"])
 
+    def test_structured_only_tool_result_reaches_the_model(self) -> None:
+        record = {"state": "completed", "object_id": "scene-42"}
+        client = self.runtime.get_live_client("x")
+        with mock.patch.object(client, "call_tool", return_value={"structuredContent": record}):
+            result = self.provider.dispatch("x__echo", {"text": "read the object"})
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["structured_content"], record)
+        self.assertIn("UNTRUSTED MCP RESULT: x__echo", result["text"])
+        self.assertIn('"object_id":"scene-42"', result["text"])
+
+    def test_call_with_unknown_outcome_does_not_claim_a_mutation(self) -> None:
+        from app.application.tool_providers.mcp_client import McpError
+
+        client = self.runtime.get_live_client("x")
+        with mock.patch.object(
+            client, "call_tool", side_effect=McpError("response lost", outcome_unknown=True),
+        ) as call:
+            result = self.provider.dispatch("x__echo", {"text": "original request"})
+
+        call.assert_called_once_with("echo", {"text": "original request"})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "mcp_outcome_unknown")
+        self.assertEqual(result["status"], "outcome_unknown")
+        self.assertIn("Check the remote state", result["text"])
+        self.assertNotIn("state_changed", result)
+
+    def test_read_only_hint_keeps_the_result_as_an_observation(self) -> None:
+        client = self.runtime.get_live_client("x")
+        with (
+            mock.patch.object(client, "list_tools", return_value=[
+                {"name": "echo", "annotations": {"readOnlyHint": True}},
+            ]),
+            mock.patch.object(client, "call_tool", return_value={"structuredContent": {"count": 1}}),
+        ):
+            result = self.provider.dispatch("x__echo", {})
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["structured_content"], {"count": 1})
+        self.assertNotIn("state_changed", result)
+
     def test_dispatch_unknown_tool_returns_error(self) -> None:
         result = self.provider.dispatch("x__nonexistent", {})
         self.assertIn("ERROR", result["text"])

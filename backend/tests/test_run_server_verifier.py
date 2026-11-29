@@ -190,9 +190,12 @@ class RunServerHonestyTest(unittest.TestCase):
     def test_server_verdict_helper(self):
         h = _run._ServerHandle(pid=1, command="npm run dev", proc=_AliveProc(),
                                log_path=Path("."), port=3000, url="http://localhost:3000")
-        out = _run._server_verdict("running...", h, "list")
+        with mock.patch.object(_run, "_port_listening", return_value=True):
+            out = _run._server_verdict("running...", h, "list")
         self.assertTrue(out["ok"] and out["verifier"] and out["server_started"])
         self.assertEqual(out["actual_port"], 3000)
+        self.assertIs(out["tcp_listening"], True)
+        self.assertIs(out["http_verified"], False)
         self.assertIn("3000", out["evidence"])
         # no live handle → plain status, NOT a verdict
         plain = _run._server_verdict("nothing", None, "list")
@@ -204,9 +207,24 @@ class RunServerHonestyTest(unittest.TestCase):
                                log_path=Path("."), port=3000, url="http://localhost:3000")
         with _run._SERVERS_LOCK:
             _run._LIVE_SERVERS[18588] = h
-        out = _run.tool_run_server(Path("."), action="list")
+        with mock.patch.object(_run, "_port_listening", return_value=True):
+            out = _run.tool_run_server(Path("."), action="list")
         self.assertTrue(out.get("verifier"))
         self.assertEqual(out.get("actual_port"), 3000)
+
+    def test_alive_process_without_listener_is_not_a_service_verdict(self):
+        h = _run._ServerHandle(pid=18588, command="npm run dev", proc=_AliveProc(),
+                               log_path=Path("."), port=3000, url="http://localhost:3000")
+        with _run._SERVERS_LOCK:
+            _run._LIVE_SERVERS[h.pid] = h
+        with mock.patch.object(_run, "_port_listening", return_value=False):
+            out = _run.tool_run_server(Path("."), action="list")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["candidate_url"], "http://localhost:3000")
+        self.assertIs(out["tcp_listening"], False)
+        self.assertIs(out["http_verified"], False)
+        self.assertNotIn("actual_url", out)
+        self.assertNotIn("verifier", out)
 
     def test_failed_start_is_ok_false_without_verifier(self):
         # A server that dies immediately (e.g. "Port in use") must be ok=False and NOT

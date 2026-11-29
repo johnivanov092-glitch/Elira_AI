@@ -6,56 +6,30 @@ from pathlib import Path
 
 from app.application.code_agent.command_progress import CommandProgress
 from app.application.code_agent.read_file_pages import validated_read_page
-from app.application.code_agent.run_evidence import RunEvidence
+from app.application.code_agent.run_evidence import RunEvidence, _record_criterion_verdict as _record_criterion_verdict
 from app.application.code_agent.task_outcomes import TaskOutcome
 from app.application.code_agent.taskspec import (
-    CriteriaTracker, _normalized_target, executed_ssh_verification, merge_task_spec, task_requirements,
+    _normalized_target, executed_ssh_verification, merge_task_spec, task_requirements,
 )
 
 _DEFAULT_CALL_ARGS = object()
-
-def _record_criterion_verdict(criteria, name: str, args: dict, tool_meta: dict,
-                              text_result: str, tool_ok: bool, auto: bool = False) -> bool:
-    """Feed one executed tool call into the observational criterion tracker.
-
-    A verifier tool records structured evidence; ``run_bash`` records real
-    stdout/stderr and exit code. The tracker never forces another model turn.
-    ``auto`` remains only for compatibility with persisted historical reports.
-    """
-    if not criteria.items:
-        return False
-    if (name == "run_bash" and tool_meta.get("status")
-            and tool_meta.get("exit_code") is None):
-        return False
-    if tool_meta.get("completed_shell") and name in {"run_bash", "run_server"}:
-        return criteria.record(tool_name="run_bash", args={"command": tool_meta.get("command")},
-                               ok=tool_ok, evidence=text_result, meta=tool_meta, auto=auto)
-    if tool_meta.get("verifier"):
-        return criteria.record(tool_name=name, args=args, ok=tool_ok,
-                               evidence=str(tool_meta.get("evidence") or ""),
-                               meta=tool_meta, auto=auto)
-    if name == "run_bash":
-        return criteria.record(tool_name=name, args=args, ok=tool_ok,
-                               evidence=text_result, meta=tool_meta, auto=auto)
-    if name == "read_file":
-        return criteria.record(tool_name=name, args=args, ok=tool_ok,
-                               evidence=str(tool_meta.get("touched_path") or ""), meta=tool_meta, auto=auto)
-    return False
-
 
 class RunObservations:
     """Own each existing ledger once, with separate pre/post receipt stages."""
 
     def __init__(self, *, task_spec, durable_state: dict[str, Any], resume: bool,
-                 initial_sources: list[dict[str, Any]] | None = None):
-        self.evidence = RunEvidence(sources=initial_sources or [], operations_complete=not resume)
-        self.project_root: Path | None = None
+                 initial_sources: list[dict[str, Any]] | None = None, project_root: Path | None = None):
+        self.evidence = RunEvidence(
+            sources=initial_sources or [], operations_complete=not resume, task_spec=task_spec,
+            project_root=project_root, saved_proofs=durable_state.get("verification_proofs") if resume else None,
+        )
+        self.project_root = project_root
         # Observation-only coverage of delivered text, not cached model context.
         # It survives compaction in this object. Resume starts without spans;
         # existing historical criteria receipts keep their established meaning.
         self._read_coverage: dict[str, dict[str, Any]] = {}
         self.task_spec = task_spec
-        self.criteria = CriteriaTracker.from_spec(task_spec)
+        self.criteria = self.evidence.criteria
         self.outcome = TaskOutcome(durable_state.get("task_outcome"))
         if task_spec is not None:
             requirements = task_requirements(task_spec)
@@ -83,7 +57,7 @@ class RunObservations:
         previous_spec = {row["id"]: row for row in task_requirements(self.task_spec)}
         self.task_spec = merge_task_spec(self.task_spec, text, project_root=root)
         self.criteria.reconcile(self.task_spec)
-        self.criteria.invalidate_after_mutation()
+        self.evidence.invalidate_checks()
         if self.task_spec is not None:
             requirements = {row["id"]: row for row in self.outcome.contract.get("requirements", [])
                             if isinstance(row, dict) and isinstance(row.get("id"), str)}
@@ -105,6 +79,7 @@ class RunObservations:
 
     def before_dispatch(self, name: str, args: Any, *, root: Path, model_turn: int | None = None) -> dict | None:
         self.project_root = root.resolve()
+        self.evidence.prepare_tool(name, args, self.project_root)
         return self.commands.before_dispatch(
             name, args, epoch=self.progress_epoch(), cwd=str(root), model_turn=model_turn,
         )
@@ -117,6 +92,8 @@ class RunObservations:
                        text: str, state_changed: bool, root: Path,
                        call_args: Any = _DEFAULT_CALL_ARGS) -> dict:
         self.project_root = root.resolve()
+        self.evidence.project_root = self.project_root
+        self.evidence.observe_build(name, args, output)
         self.evidence.record_tool_result(
             tool_name=name, arguments=args, execution_status=status,
             output=output, text_result=text, state_changed=state_changed,
@@ -135,7 +112,7 @@ class RunObservations:
         if recovery:
             fields["recovery_context"] = recovery
         if state_changed:
-            self.criteria.invalidate_after_mutation()
+            self.evidence.invalidate_checks()
             self._read_coverage.clear()
             self.verifications.clear()
         return fields
@@ -206,7 +183,11 @@ class RunObservations:
                 if canonical is not None and (previous is None or previous["sha256"] != sha256):
                     self._read_coverage.pop(canonical, None)
                     self._invalidate_read_path(canonical)
-        if status == "ok" or executed_ssh_check:
+        executed_test_check = (
+            status == "error" and name in {"run_bash", "run_server"}
+            and type(output.get("test_exit_code")) is int and output["test_exit_code"] in (0, 1)
+        )
+        if status == "ok" or executed_ssh_check or executed_test_check:
             metadata = output
             if name == "read_file":
                 metadata = {key: value for key, value in output.items()
@@ -219,4 +200,4 @@ class RunObservations:
                         ok and output.get("ok") is True and page is not None
                         and self._record_read_page(args, output, page)
                     )
-            _record_criterion_verdict(self.criteria, name, args, metadata, text, ok)
+            self.evidence.record_criterion_check(name, args, metadata, text, ok)

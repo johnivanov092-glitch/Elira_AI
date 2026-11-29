@@ -79,6 +79,8 @@ def test_scan_pdf_reports_ocr_required_without_running_network(tmp_path):
     code, result = run_script("document-read", "read_document.py", pdf)
     assert code == 2 and result["ok"] is True and result["complete"] is False
     assert result["ocr_required"] == [1]
+    assert result["page_coverage"]["no_text_pages"] == result["page_coverage"]["visual_review_pages"] == [1]
+    assert result["page_coverage"]["body_text_pages"] == []
 
 
 def test_pdf_page_with_only_footer_and_images_is_named(tmp_path):
@@ -94,13 +96,29 @@ def test_pdf_page_with_only_footer_and_images_is_named(tmp_path):
             canvas.drawImage(str(image), 100, 400, width=200, height=200)
         else:
             canvas.drawString(72, 700, f"Conclusion item {number}: focus without activity.")
+        if number == 3:
+            canvas.line(72, 300, 300, 350)
         canvas.drawString(72, 60, "Patient Test 01.01.1970")
         canvas.drawString(500, 60, str(number))
         canvas.showPage()
     canvas.save()
-    code, result = run_script("document-read", "read_document.py", pdf)
+    details = tmp_path / "pages.json"
+    code, result = run_script("document-read", "read_document.py", pdf, "--json-output", details)
     assert code == 0 and result["complete"] is True and result["ocr_required"] == []
     assert result["no_body_text"] == [2]
+    assert result["page_coverage"] == {
+        "body_text_pages": [1, 3],
+        "no_text_pages": [],
+        "footer_only_pages": [2],
+        "table_pages": [],
+        "table_extraction_failed_pages": [],
+        "visual_review_pages": [2, 3],
+        "visual_detection_failed_pages": [],
+    }
+    extracted = json.loads(details.read_text(encoding="utf-8"))
+    assert extracted["page_coverage"] == result["page_coverage"]
+    assert extracted["pages"][1]["embedded_images"] == 1
+    assert extracted["pages"][2]["vector_drawings"] is True
 
 
 def test_zip_reads_text_without_extracting_traversal_paths(tmp_path):

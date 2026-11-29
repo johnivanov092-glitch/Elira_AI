@@ -123,3 +123,37 @@ def test_giant_names_files_and_messages_have_bounded_display(tmp_path):
     assert snapshot["current_count"] == 28 and len(snapshot["current_tests"]) == 16
     assert all(len(row["name"]) == 512 and len(row["file"]) == 1024 for row in snapshot["current_tests"])
     assert len(snapshot["first_failure"]["message"]) == 1024
+
+
+def test_gui_actions_attach_only_to_the_matching_completed_pytest_case(tmp_path):
+    events = tmp_path / "events"
+    name = "tests/test_preview.py::test_layout"
+    canvas = {"action": "Разложить", "result_kind": "canvas", "result": "canvas"}
+    text = {"action": "Открыть", "result_kind": "text", "result": "Проект открыт\nРезерв: 1"}
+    records = [
+        {"kind": "test_start", "pid": 1, "id": 1, "at_ms": 100, "runner": "pytest",
+         "name": name, "gui_actions": [canvas]},
+        {"kind": "test_start", "pid": 2, "id": 1, "at_ms": 101, "runner": "pytest", "name": name},
+        {"kind": "test_finish", "pid": 3, "id": 1, "at_ms": 102,
+         "name": name, "status": "passed", "gui_actions": [canvas]},
+        {"kind": "test_finish", "pid": 1, "id": 1, "at_ms": 103,
+         "name": "tests/test_preview.py::test_other", "status": "passed", "gui_actions": [canvas]},
+        {"kind": "test_finish", "pid": 2, "id": 1, "at_ms": 104, "name": name, "status": "passed",
+         "gui_actions": [
+             canvas, text, {**canvas, "action": " "}, {**canvas, "action": "c" * 257},
+             {**canvas, "result": True}, {**text, "result": "r" * 513},
+             {**text, "result": "Скрыто\x00"}, {**canvas, "extra": "action echo"},
+         ]},
+        {"kind": "test_start", "pid": 2, "id": 2, "at_ms": 105, "runner": "pytest", "name": name},
+        {"kind": "test_finish", "pid": 2, "id": 2, "at_ms": 106, "name": name, "status": "failed",
+         "phase": "call", "message": "Подпись обрезана", "gui_actions": [text] * 9},
+    ]
+    events.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records), encoding="utf-8")
+    status = read_test_progress(events)
+
+    assert status["pytest_outcomes"] == {"passed": 2, "failed": 1}
+    first, proven, failed = status["pytest_cases"]
+    assert first["pid"] == 1 and "gui_actions" not in first
+    assert proven["pid"] == 2 and proven["started_at_ms"] == 101
+    assert proven["gui_actions"] == [canvas, text]
+    assert "gui_actions" not in failed and failed["message"] == "Подпись обрезана"

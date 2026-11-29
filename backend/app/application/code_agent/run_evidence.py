@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable
 
 from app.application.code_agent.answer_contracts import _quote_spans, is_name_like_quote
+from app.application.code_agent.artifact_evidence import ArtifactEvidence
+from app.application.code_agent.regression_evidence import RegressionEvidence
+from app.application.code_agent.taskspec import CriteriaTracker, TaskSpec
 from app.application.context.compaction import RUNTIME_BLOCK_KEY
 from app.core.redaction import redact_text
 from app.application.code_agent.legacy_sources import (
@@ -276,6 +280,82 @@ def tool_provides_external_source(tool_name: str, text_result: str) -> bool:
     }
 
 
+def _record_criterion_verdict(criteria, name: str, args: dict, tool_meta: dict,
+                              text_result: str, tool_ok: bool, auto: bool = False) -> bool:
+    """Project existing exact-target checks from an executed tool receipt."""
+    if not criteria.items:
+        return False
+    if name == "run_bash" and tool_meta.get("status") and tool_meta.get("exit_code") is None:
+        return False
+    if tool_meta.get("completed_shell") and name in {"run_bash", "run_server"}:
+        return criteria.record(tool_name="run_bash", args={"command": tool_meta.get("command")},
+                               ok=tool_ok, evidence=text_result, meta=tool_meta, auto=auto)
+    if tool_meta.get("verifier"):
+        return criteria.record(tool_name=name, args=args, ok=tool_ok,
+                               evidence=str(tool_meta.get("evidence") or ""),
+                               meta=tool_meta, auto=auto)
+    if name == "run_bash":
+        return criteria.record(tool_name=name, args=args, ok=tool_ok,
+                               evidence=text_result, meta=tool_meta, auto=auto)
+    if name == "read_file":
+        return criteria.record(tool_name=name, args=args, ok=tool_ok,
+                               evidence=str(tool_meta.get("touched_path") or ""), meta=tool_meta, auto=auto)
+    return False
+
+
+def _pytest_binding(nodeid: str, explicit: str, tag: str) -> str:
+    if explicit:
+        return nodeid if nodeid == explicit else ""
+    if not tag:
+        return ""
+    module, _, test = nodeid.partition("::")
+    if module.rsplit("/", 1)[-1] == f"{tag}.py":
+        return module
+    function = test.partition("[")[0]
+    return f"{module}::{function}" if function.rsplit("::", 1)[-1] == tag else ""
+
+
+def _pytest_gui_observation(item: dict, cases: list[tuple[str, dict]]) -> dict | None:
+    """Find the exact action and visible result recorded within one bound test."""
+    def normalized(value: object) -> str:
+        return " ".join(value.split()).casefold() if isinstance(value, str) else ""
+
+    kind = item.get("proof_result_kind")
+    action = normalized(item.get("proof_action"))
+    expected = normalized(item.get("proof_result"))
+    if kind not in {"canvas", "text"} or not expected:
+        return None
+    for _, case in cases:
+        observations = case.get("gui_actions")
+        if not isinstance(observations, list):
+            continue
+        for observation in observations:
+            if not isinstance(observation, dict):
+                continue
+            actual_action = normalized(observation.get("action"))
+            if (actual_action and (not action or actual_action == action)
+                    and observation.get("result_kind") == kind
+                    and normalized(observation.get("result")) == expected):
+                return observation
+    return None
+
+
+def _pytest_atomic_check(item: dict, cases: list[tuple[str, dict]]) -> dict | None:
+    table, operation = item.get("proof_table"), item.get("proof_operation")
+    for _, case in cases:
+        checks = case.get("atomic_checks")
+        if not isinstance(checks, list):
+            continue
+        for proof in checks:
+            if (isinstance(proof, dict) and proof.get("kind") == "sqlite_rollback_retry"
+                    and isinstance(proof.get("table"), str) and proof["table"]
+                    and proof.get("operation") in ("INSERT", "UPDATE", "DELETE")
+                    and (not table or proof["table"] == table)
+                    and (not operation or proof["operation"] == operation)):
+                return proof
+    return None
+
+
 class RunEvidence:
     """Run-local evidence ledger.
 
@@ -284,8 +364,17 @@ class RunEvidence:
     which they were captured, so a later edit invalidates an earlier green run.
     """
 
-    def __init__(self, *, sources: Iterable[dict[str, Any]] = (), operations_complete: bool = True) -> None:
+    def __init__(self, *, sources: Iterable[dict[str, Any]] = (), operations_complete: bool = True,
+                 task_spec: TaskSpec | None = None, project_root: Path | None = None,
+                 saved_proofs: dict | None = None) -> None:
         self._project_epoch = 0
+        self.criteria = CriteriaTracker.from_spec(task_spec)
+        self.project_root = project_root.resolve() if project_root else None
+        saved_proofs = saved_proofs if isinstance(saved_proofs, dict) else {}
+        self._regressions = RegressionEvidence(saved_proofs.get("regressions"))
+        self._artifacts = ArtifactEvidence(saved_proofs.get("artifacts"))
+        self._prepared_sources: dict[str, str] = {}
+        self._checks_since_ms = time.time_ns() // 1_000_000
         self._receipts: list[EvidenceReceipt] = []
         self._grounding_fragments: list[str] = []
         source_records = list(sources)
@@ -309,6 +398,177 @@ class RunEvidence:
         self._web_labels: dict[str, str] = {}  # S3 / L7 → address
         self._web_deep = False  # a web call asked for deep research
 
+
+    def invalidate_checks(self) -> None:
+        """Start a new observation window after the run's inputs changed."""
+        self._checks_since_ms = max(self._checks_since_ms, time.time_ns() // 1_000_000)
+        self.criteria.invalidate_after_mutation()
+
+    def verification_snapshot(self) -> dict:
+        return {"regressions": self._regressions.snapshot(), "artifacts": self._artifacts.snapshot()}
+
+    def _source_digest(self, path: str) -> str:
+        if self.project_root is None or not path:
+            return ""
+        try:
+            source = (self.project_root / path).resolve(strict=True)
+            if source.is_relative_to(self.project_root) and source.is_file():
+                from elira_common.files import sha256_file
+
+                return sha256_file(source)
+        except (OSError, ValueError):
+            pass
+        return ""
+
+    def prepare_tool(self, name: str, args: Any, root: Path) -> None:
+        self.project_root = root.resolve()
+        self._prepared_sources = {}
+        if name != "run_bash" or not isinstance(args, dict) or not any(
+            item.get("proof_source") for item in self.criteria.items
+        ):
+            return
+        from app.application.code_agent.tools._test_receipt import may_run_tests
+
+        if may_run_tests(str(args.get("command") or ""), self.project_root):
+            for path in {item["proof_source"] for item in self.criteria.items if item.get("proof_source")}:
+                self._prepared_sources[path] = self._source_digest(path)
+
+    def observe_build(self, name: str, args: dict, output: dict) -> None:
+        if any(item.get("proof_kind") == "exe_smoke" for item in self.criteria.items):
+            if self._artifacts.observe_job(name, args, output, self.project_root):
+                self.refresh_criterion_checks()
+
+    def refresh_criterion_checks(self) -> None:
+        """Revalidate proofs tied to external bytes at the final response boundary."""
+        for item in self.criteria.items:
+            if item["status"] != "confirmed":
+                continue
+            current = True
+            if item.get("proof_kind") == "exe_smoke":
+                proof = item.get("artifact_proof")
+                current = isinstance(proof, dict) and self._artifacts.current(
+                    self.project_root, item["proof_binary"], proof,
+                )
+            if current and item.get("proof_source"):
+                digest = self._source_digest(item["proof_source"])
+                current = bool(digest) and item.get("regression_source_sha256") == digest
+            if not current:
+                item.update(status="unconfirmed", verifier=None, evidence=None, auto_verified=False)
+                item.pop("artifact_proof", None)
+                item.pop("regression_source_sha256", None)
+
+    def record_criterion_check(self, name: str, args: dict, output: dict, text: str, ok: bool) -> bool:
+        named = self._record_pytest_checks(name, output)
+        return _record_criterion_verdict(self.criteria, name, args, output, text, ok) or named
+
+    def _record_pytest_checks(self, tool: str, output: dict) -> bool:
+        exit_code = output.get("test_exit_code")
+        pid = output.get("test_pid")
+        progress = output.get("test_progress")
+        if (tool not in {"run_bash", "run_server"} or type(exit_code) is not int or exit_code not in (0, 1)
+                or output.get("test_exit_source") not in ("runner", "windows_process")
+                or type(pid) is not int or not isinstance(progress, dict) or progress.get("partial")
+                or progress.get("pytest_cases_truncated")):
+            return False
+        cases = progress.get("pytest_cases")
+        if not isinstance(cases, list):
+            return False
+        observed: list[tuple[str, dict]] = []
+        for case in cases:
+            if not isinstance(case, dict) or case.get("pid") != pid:
+                continue
+            nodeid = case.get("name")
+            if isinstance(nodeid, str) and nodeid.partition("::")[0].endswith(".py") and "::" in nodeid:
+                observed.append((nodeid.replace("\\", "/"), case))
+
+        collection = progress.get("pytest_collection")
+        scope = collection.get(str(pid)) if isinstance(collection, dict) else None
+        full_collection = (isinstance(scope, dict) and scope.get("filtered") is False
+                           and type(scope.get("selected")) is int
+                           and scope["selected"] == len({nodeid for nodeid, _ in observed}))
+        changed = False
+        for item in self.criteria.items:
+            if item.get("lifecycle") == "historical" and item["status"] == "confirmed":
+                continue
+            explicit = item["pytest_nodeid"].replace("\\", "/")
+            identifier = item["requirement_id"]
+            tag = "test_elira_requirement_" + identifier[4:] if re.fullmatch(r"req-[0-9a-f]{12}", identifier) else ""
+            matches: dict[str, list[tuple[str, dict]]] = {}
+            for nodeid, case in observed:
+                target = _pytest_binding(nodeid, explicit, tag)
+                if target:
+                    matches.setdefault(target, []).append((nodeid, case))
+            if not matches:
+                continue
+            rows = [row for cases_for_target in matches.values() for row in cases_for_target]
+            # Fresh cases alone cannot settle a module or parameterized test when
+            # another case of the same binding started before a mutation.
+            if any(type(case.get("started_at_ms")) is not int
+                   or case["started_at_ms"] <= self._checks_since_ms for _, case in rows):
+                continue
+            status, reason = "unconfirmed", "исход условия не установлен"
+            display_target = next(iter(matches))
+            failure = next(((nodeid, case) for nodeid, case in rows if case.get("status") == "failed"
+                            and case.get("phase") == "call"), None)
+            kind = item.get("proof_kind")
+            source = item.get("proof_source")
+            digest = self._prepared_sources.get(source, "") if tool == "run_bash" and source else ""
+            if digest and self._source_digest(source) != digest:
+                digest = ""
+            if digest and len(matches) == 1 and exit_code == 1:
+                for nodeid, case in rows:
+                    self._regressions.observe_failure(identifier, item["text"], nodeid, case,
+                                                      source_sha256=digest, exit_code=exit_code)
+            regression = bool(digest) and all(
+                self._regressions.matching_failure(identifier, item["text"], nodeid, case, source_sha256=digest)
+                for nodeid, case in rows
+            )
+            gui = _pytest_gui_observation(item, rows) if kind == "gui_action" else None
+            atomic = _pytest_atomic_check(item, rows) if kind == "sqlite_rollback_retry" else None
+            artifact = next((proof for _, case in rows if (proof := self._artifacts.match(
+                self.project_root, item["proof_binary"], item["proof_action"], item["proof_result"], case,
+            )) is not None), None) if kind == "exe_smoke" else None
+            if len(matches) > 1:
+                display_target, reason = identifier, "несколько мест привязки pytest для одного критерия"
+            elif kind == "gui_action" and gui is None and not (source and failure):
+                reason = "pytest не подтвердил требуемое нажатие и видимый результат"
+            elif kind == "sqlite_rollback_retry" and atomic is None and not (source and failure):
+                reason = "pytest не подтвердил сбой SQLite, откат и однократный повтор"
+            elif kind == "exe_smoke" and artifact is None and not (source and failure):
+                reason = "pytest не подтвердил запуск, действие и результат для актуальной сборки EXE"
+            elif failure is not None and exit_code == 1:
+                status = "failed" if not item.get("conditional") else "unconfirmed"
+                display_target, failed_case = failure
+                reason = str(failed_case.get("message") or "упало утверждение теста")[:240]
+            elif all(case.get("status") == "passed" for _, case in rows):
+                if source and not regression:
+                    reason = "нет падения того же теста с тем же SHA-256 на прежних исходниках"
+                elif full_collection or all(nodeid == display_target for nodeid, _ in rows):
+                    status, reason = "confirmed", "прошёл" if len(rows) == 1 else f"пройдено: {len(rows)}"
+                    if gui is not None:
+                        visible = "видимое изменение Canvas" if gui["result_kind"] == "canvas" else gui["result"]
+                        reason += f". GUI «{gui['action']}» → {visible}"
+                    if atomic is not None:
+                        reason += f". SQLite {atomic['operation']} «{atomic['table']}» → сбой, откат и повтор"
+                    if artifact is not None:
+                        reason += f". Действие в EXE подтверждено для SHA-256 {artifact['sha256']}"
+                    if source:
+                        reason += ". Тот же тест падал до изменения исходника"
+                else:
+                    reason = "полнота выборки pytest не подтверждена"
+            changed |= item["status"] != status
+            item.update(status=status, verifier="pytest", evidence=f"{display_target} — {reason}", auto_verified=False)
+            item.pop("artifact_proof", None)
+            item.pop("regression_source_sha256", None)
+            if status == "confirmed":
+                if artifact is not None:
+                    item["artifact_proof"] = artifact
+                if source:
+                    item["regression_source_sha256"] = digest
+            for target in matches:
+                self._receipts.append(EvidenceReceipt(EvidenceKind.VERIFICATION, tool, self._project_epoch,
+                                                      status == "confirmed", target, status=status))
+        return changed
 
     @property
     def sources(self) -> list[dict[str, Any]]:

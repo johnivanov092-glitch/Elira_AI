@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.application.code_agent.run_observations import RunObservations
+from app.application.code_agent.answer_acceptance import AnswerAcceptance
 from app.application.code_agent.taskspec import TaskSpec, derive_task_spec, taskspec_report, task_spec_from_report
 
 
@@ -57,5 +58,48 @@ def test_explicit_user_requirement_replacement_retains_unmentioned_model_require
     assert observations.outcome.contract["requirements"] == [
         {"id": "city-sort", "text": "Города сортируются по revenue по убыванию", "mandatory": True},
         {"id": "csv", "text": "Исходный CSV не изменён", "mandatory": True}]
+
+
+def _checked_port(tmp_path):
+    requirement = "Сервис слушает порт 8123"
+    spec = TaskSpec(goal="Проверить сервис", success_criteria=[requirement])
+    observations = RunObservations(task_spec=spec, durable_state={}, resume=False)
+    result = {"ok": True, "verifier": True, "actual_port": 8123, "actual_url": "http://localhost:8123"}
+    args = {"action": "list"}
+    observations.observe_result(name="run_server", args=args, output=result, status="ok",
+                                text="", state_changed=False, root=tmp_path)
+    observations.complete_result(name="run_server", args=args, output=result, status="ok",
+                                 text="", ok=True, state_changed=False, verification="")
+    return observations
+
+
+def test_retained_mandatory_requirement_keeps_the_single_outcome_partial(tmp_path):
+    observations = _checked_port(tmp_path)
+    outcome = observations.outcome
+    outcome.set_contract(outcome.contract["goal"], [
+        *outcome.contract["requirements"],
+        {"id": "known-data", "text": "Сервис возвращает ожидаемые данные", "mandatory": True},
+    ])
+
+    decision = AnswerAcceptance().evaluate(
+        final_text="Порт 8123 открыт.", raw_user_message=outcome.contract["goal"],
+        pending_redirected_jobs=[], active_capability_groups=[], task_outcome=outcome,
+        run_evidence=observations.evidence, code_input_epoch=0, quote_word_limit=None,
+        step=2, run_id="single-outcome",
+    )
+
+    assert decision.action == "accept"
+    assert decision.answer_status == "degraded"
+    assert decision.completion == outcome.completion(observations.evidence)
+    assert decision.completion["completion_status"] == "partial"
+    assert [item["status"] for item in decision.completion["criteria"]] == ["confirmed", "unconfirmed"]
+
+
+def test_interrupted_task_preserves_green_check_without_marking_task_confirmed(tmp_path):
+    observations = _checked_port(tmp_path)
+    projected = observations.outcome.completion(observations.evidence, interrupted=True)
+    assert projected["criteria"][0]["status"] == "confirmed"
+    assert projected["completion_status"] == "partial"
+    assert not projected["criteria_confirmed"]
 
 

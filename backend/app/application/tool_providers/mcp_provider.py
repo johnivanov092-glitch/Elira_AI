@@ -45,6 +45,7 @@ from app.application.tool_providers.mcp_runtime import (
     list_servers,
     stop_server,
 )
+from app.application.tool_providers.mcp_sanitize import mark_untrusted
 
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ logger = logging.getLogger(__name__)
 _NAMESPACE_DELIM = "__"
 _SCHEMA_ROUTING_CHAR_THRESHOLD = 18_000
 _SCHEMA_ROUTING_MAX_TOOLS = 8
+_STRUCTURED_RESULT_LIMIT = 8_000
 BASE_MCP_TOOLS: dict[str, frozenset[str]] = {
     "playwright": frozenset({
         "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
@@ -299,10 +301,23 @@ def _describe_inline_image(chunk: dict[str, Any], image_index: int) -> str:
     return f"MCP image description:\n{description}"
 
 
-def _flatten_mcp_result(result: dict[str, Any]) -> dict[str, Any]:
-    """Turn `tools/call` content into text, describing inline images via vision."""
+def _flatten_mcp_result(result: dict[str, Any], *, tool_name: str = "tools/call") -> dict[str, Any]:
+    """Keep bounded tool data visible to the model alongside legacy content."""
     is_error = bool(result.get("isError"))
     parts: list[str] = []
+    meta: dict[str, Any] = {"ok": not is_error}
+    structured = result.get("structuredContent")
+    if isinstance(structured, dict):
+        serialized = json.dumps(structured, ensure_ascii=False, separators=(",", ":"))
+        if len(serialized) <= _STRUCTURED_RESULT_LIMIT:
+            meta["structured_content"] = structured
+            parts.append(mark_untrusted("RESULT", tool_name, serialized))
+        else:
+            meta["structured_content_truncated"] = True
+            parts.append(
+                f"MCP structured result is too large ({len(serialized)} characters). "
+                "Request a narrower observation before relying on its fields."
+            )
     image_index = 0
     for chunk in result.get("content", []) or []:
         if not isinstance(chunk, dict):
@@ -319,12 +334,9 @@ def _flatten_mcp_result(result: dict[str, Any]) -> dict[str, Any]:
             parts.append("[MCP binary resource omitted]")
     body = "\n".join(parts) if parts else ""
     if is_error:
-        return {
-            "ok": False,
-            "error": "mcp_tool_failed",
-            "text": f"ERROR (mcp): {body or 'unknown error'}",
-        }
-    return {"ok": True, "text": body}
+        meta["error"] = "mcp_tool_failed"
+        body = f"ERROR (mcp): {body or 'unknown error'}"
+    return {**meta, "text": body}
 
 
 class McpToolProvider:
@@ -348,6 +360,7 @@ class McpToolProvider:
         self._inventory_schemas: list[dict[str, Any]] = []
         self._owned: set[str] = set()
         self._qualified_to_original: dict[str, str] = {}
+        self._read_only_hints: set[str] = set()
         self._populated = False
 
     # ── ToolProvider ────────────────────────────────────────────
@@ -425,25 +438,46 @@ class McpToolProvider:
 
             raw_result = client.call_tool(original_name, safe_args)
             if needs_unity_backup and not _raw_mcp_failed(raw_result):
-                screenshot = client.call_tool("manage_camera", {
-                    "action": "screenshot",
-                    "capture_source": "scene_view",
-                    "include_image": True,
-                    "screenshot_file_name": "elira-procedural-review.png",
-                })
+                try:
+                    screenshot = client.call_tool("manage_camera", {
+                        "action": "screenshot",
+                        "capture_source": "scene_view",
+                        "include_image": True,
+                        "screenshot_file_name": "elira-procedural-review.png",
+                    })
+                except McpError:
+                    logger.warning("MCP visual post-check failed for %s", tool_name, exc_info=True)
+                    screenshot = {"isError": True}
                 raw_result = _merge_mcp_content(raw_result, screenshot)
         except McpError as exc:
+            if exc.outcome_unknown:
+                return {
+                    "ok": False,
+                    "status": "outcome_unknown",
+                    "error": "mcp_outcome_unknown",
+                    "mcp_server": self._server_id,
+                    "text": f"ERROR: {tool_name}: {exc}\n"
+                            "The operation may have run. Check the remote state with a separate read-only call "
+                            "using the same stable ID or exact unique key known before the original call. "
+                            "Compare the observed fields with the requested state. If verification is unavailable "
+                            "or inconclusive, report the outcome as unknown. Do not automatically repeat a write.",
+                }
             return {"ok": False, "error": "mcp_call_failed", "text": f"ERROR: {exc}"}
         except Exception as exc:
             logger.exception("mcp dispatch %s failed", tool_name)
             return {"ok": False, "error": "mcp_call_failed", "text": f"ERROR: {exc}"}
         finally:
             unregister_run_cancel_callback(cancel_token)
-        meta = _flatten_mcp_result(raw_result)
+        meta = _flatten_mcp_result(raw_result, tool_name=tool_name)
         if backup_warning:
             meta["text"] = f"{backup_warning}\n{meta.get('text', '')}".rstrip()
         meta["mcp_server"] = self._server_id
-        if meta.get("ok") and tool_call_is_change(tool_name, safe_args):
+        reads_browser_state = (
+            self._server_id == "playwright" and original_name == "browser_snapshot"
+            and not safe_args.get("filename")
+        )
+        if (meta.get("ok") and tool_name not in self._read_only_hints
+                and not reads_browser_state and tool_call_is_change(tool_name, safe_args)):
             # Trusted provider-level mutation proof for non-filesystem editors.
             # The agent's generic progress tracker consumes this instead of a fake
             # touched_path, so scene edits count as progress without pretending a
@@ -460,6 +494,7 @@ class McpToolProvider:
             self._inventory_schemas = []
             self._owned = set()
             self._qualified_to_original = {}
+            self._read_only_hints.clear()
             self._populated = True
             return
         try:
@@ -470,16 +505,21 @@ class McpToolProvider:
             self._inventory_schemas = []
             self._owned = set()
             self._qualified_to_original = {}
+            self._read_only_hints.clear()
             self._populated = True
             return
 
         schemas: list[dict[str, Any]] = []
         mapping: dict[str, str] = {}
+        read_only_hints: set[str] = set()
         for tool in tools:
             original_name = tool.get("name")
             if not isinstance(original_name, str) or not original_name:
                 continue
             qualified = _qualify(self._server_id, original_name)
+            annotations = tool.get("annotations")
+            if isinstance(annotations, dict) and annotations.get("readOnlyHint") is True:
+                read_only_hints.add(qualified)
             description = _augment_creative_description(
                 self._server_id,
                 original_name,
@@ -516,6 +556,7 @@ class McpToolProvider:
         self._inventory_schemas = schemas
         self._owned = set(mapping.keys())
         self._qualified_to_original = mapping
+        self._read_only_hints = read_only_hints
         self._populated = True
 
 

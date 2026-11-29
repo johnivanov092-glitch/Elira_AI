@@ -17,13 +17,13 @@ import logging
 import re
 import uuid
 from itertools import chain
-from typing import Any, Callable, Literal, Optional
+from typing import Any, Callable, Iterator, Literal, Optional
 from urllib.parse import urlparse, urlunparse
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from app.application.code_agent.loop_helpers import SessionInputError, queue_session_input, session_user_inputs
+from app.application.code_agent.loop_helpers import SessionInputError, queue_session_input, session_active, session_user_inputs
 from starlette.background import BackgroundTask
 
 from app.application.code_agent.agent_loop import (
@@ -43,6 +43,7 @@ from app.application.code_agent.delivery_session import (
     stream_delivery_session,
     stream_resume_session,
 )
+from app.application.code_agent.run_journal import RunJournal
 from app.application.code_agent import sessions as session_store
 from app.application.code_agent.archive import (
     ArchiveError,
@@ -439,6 +440,49 @@ def _sse_format(event: dict[str, Any]) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
+def _recoverable_sse(
+    events: Iterator[dict[str, Any]], *, run_id: str, session_id: str | None, attempt: int,
+    persona_observation: PersonaPostTurnObservation | None = None,
+) -> Iterator[str]:
+    """Finish journal and public terminal projection before yielding an accepted answer."""
+    journal = None
+    final_response = None
+    try:
+        for event in events:
+            kind = event.get("type")
+            if kind in {"run_started", "run_resumed"}:
+                if journal is None and session_id:
+                    try:
+                        journal = RunJournal(run_id)
+                        journal.record_delivery_result(attempt)
+                    except (OSError, ValueError):
+                        logger.warning("Could not record delivery start for %s", run_id, exc_info=True)
+                        journal = None
+                if kind == "run_resumed":
+                    # Internal delivery slices keep the same public attempt token.
+                    event = {**event, "attempt": attempt}
+            if persona_observation is not None:
+                persona_observation.record_event(event)
+            if kind == "final_response":
+                final_response = event
+                continue
+            if kind == "done":
+                if journal is not None and event.get("run_id") == run_id:
+                    try:
+                        journal.record_delivery_result(attempt, done=event, has_answer=final_response is not None)
+                    except OSError:
+                        logger.warning("Could not record delivery result for %s", run_id, exc_info=True)
+                if final_response is not None:
+                    yield _sse_format(final_response)
+                yield _sse_format(event)
+                return
+            yield _sse_format(event)
+    finally:
+        close = getattr(events, "close", None)
+        if callable(close):
+            close()
+
+
 def _composer_workflow_run_id(code_agent_run_id: str) -> str:
     from app.application.workflows.request_lifecycle import code_agent_workflow_root_run_id
 
@@ -694,10 +738,8 @@ def stream(payload: CodeAgentStreamRequest) -> StreamingResponse:
             )
             if device:
                 events = helpnet_agent.track_stream(events, run_id, device)
-            for event in events:
-                if persona_observation is not None:
-                    persona_observation.record_event(event)
-                yield _sse_format(event)
+            yield from _recoverable_sse(events, run_id=run_id, session_id=payload.session_id, attempt=0,
+                                        persona_observation=persona_observation)
         except Exception as exc:
             yield _sse_format({
                 "type": "done",
@@ -786,11 +828,36 @@ def user_inputs(run_id: str, session_id: str, helpnet_device: str | None = None)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.get("/runs/{run_id}/result")
+def run_result(run_id: str, session_id: str = Query(min_length=1, max_length=128),
+               attempt: int = Query(default=0, ge=0), helpnet_device: str | None = None) -> dict:
+    device = _helpnet_checked(helpnet_agent.require_device, run_id, helpnet_device, active=False)
+    if device and session_id != "helpnet:" + device:
+        raise HTTPException(403, "Прогон не принадлежит выбранному чату ПК.")
+    try:
+        result, project_root = RunJournal(run_id).delivery_result(session_id, attempt)
+    except FileNotFoundError as exc:
+        if session_active(run_id):
+            # A queued delivery already owns the session, before journal.start.
+            try:
+                session_user_inputs(run_id, session_id)
+            except SessionInputError:
+                pass
+            else:
+                return {"status": "pending"}
+        raise HTTPException(404, "Журнал прогона недоступен.") from exc
+    except PermissionError as exc:
+        raise HTTPException(403, "Прогон не принадлежит выбранному чату.") from exc
+    except ValueError as exc:
+        raise HTTPException(404, "Журнал прогона недоступен.") from exc
+    if project_root is not None and _helpnet_checked(helpnet_agent.device_for_root, project_root) != device:
+        raise HTTPException(403, "Контекст прогона не совпадает с чатом ПК.")
+    return result
+
+
 @router.post("/runs/{run_id}/resume")
 def resume_run(run_id: str, helpnet_device: str | None = None) -> StreamingResponse:
     """Continue a persisted interrupted/partial run with the same run id."""
-    from app.application.code_agent.run_journal import RunJournal
-
     device = _helpnet_checked(helpnet_agent.require_device, run_id, helpnet_device)
 
     try:
@@ -845,10 +912,8 @@ def resume_run(run_id: str, helpnet_device: str | None = None) -> StreamingRespo
         )
         if device:
             events = helpnet_agent.track_stream(events, run_id, device)
-        for event in events:
-            if persona_observation is not None:
-                persona_observation.record_event(event)
-            yield _sse_format(event)
+        yield from _recoverable_sse(events, run_id=run_id, session_id=request_data.get("session_id"),
+                                    attempt=attempt_number - 1, persona_observation=persona_observation)
 
     return StreamingResponse(
         gen(),

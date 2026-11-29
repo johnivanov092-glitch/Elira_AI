@@ -1058,25 +1058,24 @@ def tool_web_query(*, query: str, doc_id: str = "", top_k: int = 6) -> dict[str,
 
 
 async def _resolve_locator(page, selector: str, *, kind: str):
-    """Best-effort locator for an interaction step. Accepts a raw CSS selector, or a
-    human label / button text / placeholder / input name — trying each strategy so the
-    model can say `fill: "CIDR"` (a label) or `click: "Calculate"` (button text) without
-    knowing the DOM. Returns a Playwright locator with ≥1 match, or None."""
+    """Resolve by CSS or human label and keep the match count for the receipt."""
     sel = (selector or "").strip()
     if not sel:
-        return None
+        return None, 0
     looks_css = sel[0] in "#.[" or (" " not in sel and any(c in sel for c in "#.>[]="))
     strategies = []
     if looks_css:
         strategies.append(lambda: page.locator(sel))
     if kind == "check":
         strategies += [
-            lambda: page.get_by_role("checkbox", name=sel),
+            lambda: page.get_by_role("checkbox", name=sel, exact=True),
+            lambda: page.get_by_label(sel, exact=True),
             lambda: page.get_by_label(sel, exact=False),
             lambda: page.locator(f"input[type='checkbox'][name='{sel}'], #{sel}"),
         ]
     elif kind == "fill":
         strategies += [
+            lambda: page.get_by_label(sel, exact=True),
             lambda: page.get_by_label(sel, exact=False),
             lambda: page.get_by_placeholder(sel),
             lambda: page.get_by_role("textbox", name=sel),
@@ -1084,71 +1083,64 @@ async def _resolve_locator(page, selector: str, *, kind: str):
         ]
     else:  # click
         strategies += [
-            lambda: page.get_by_role("button", name=sel),
-            lambda: page.get_by_role("link", name=sel),
+            lambda: page.get_by_role("button", name=sel, exact=True),
+            lambda: page.get_by_role("link", name=sel, exact=True),
             lambda: page.get_by_text(sel, exact=False),
         ]
     if not looks_css:
         strategies.append(lambda: page.locator(sel))
     for make in strategies:
         try:
-            loc = make().first
-            if await loc.count() > 0:
-                return loc
+            loc = make()
+            count = await loc.count()
+            if count:
+                return loc, count
         except Exception:
             continue
-    return None
+    return None, 0
 
 
-async def _apply_action(page, act: dict) -> bool:
-    """Apply one interaction step before the DOM is captured:
-      {"fill": <label|css>, "value": ...}    type into an input (value "" clears it)
-      {"select": <label|css>, "value": ...}  choose a <select> option (by label/value/text)
-      {"check": <label|css>} / {"uncheck": …} toggle a checkbox
-      {"click": <text|css>}                   click a button/link
-      {"wait": <ms>}                          pause
-    fill/select accept a CSS selector OR a human label; best-effort and non-fatal — a bad
-    step is skipped so a later assertion still reflects the REAL post-interaction DOM.
-    Returns True only when a real INTERACTION (fill/select/check/click) resolved and ran —
-    so the caller can tell an actual interaction from a no-op / plain render (a bare `wait`
-    returns False). Each locator action is time-bounded so one miss can't stall the render."""
-    if not isinstance(act, dict):
-        return False
+def _browser_action_kind(act: Any) -> str:
+    kinds = ({"wait"} | BROWSER_CHANGE_ACTIONS).intersection(act) if isinstance(act, dict) else set()
+    return next(iter(kinds)) if len(kinds) == 1 else "invalid"
+
+
+async def _apply_action(page, act: dict, kind: str) -> dict[str, Any]:
+    """Report whether Playwright completed this step and which target it matched."""
+    if kind == "invalid":
+        return {"status": "invalid_action"}
+    if kind == "wait":
+        try:
+            delay = max(0, min(int(act.get("wait", 500)), 10000))
+        except (TypeError, ValueError, OverflowError):
+            return {"status": "invalid_wait"}
+        try:
+            await page.wait_for_timeout(delay)
+        except Exception:
+            return {"status": "wait_failed"}
+        return {"status": "completed"}
+
+    target = str(act.get(kind) or "")
+    receipt: dict[str, Any] = {"target": target[:500]}
+    locator_kind = {"select": "fill", "uncheck": "check"}.get(kind, kind)
+    loc, count = await _resolve_locator(page, target, kind=locator_kind)
+    if count != 1:
+        return {**receipt, "status": "ambiguous_target" if count else "target_not_found", "matches": count}
     try:
-        if "fill" in act:
-            loc = await _resolve_locator(page, str(act.get("fill") or ""), kind="fill")
-            if loc is not None:
-                await loc.fill(str(act.get("value", "") if act.get("value") is not None else ""), timeout=8000)
-                return True
-        elif "select" in act:
-            loc = await _resolve_locator(page, str(act.get("select") or ""), kind="fill")
-            if loc is not None:
-                opt = str(act.get("value", act.get("option", "")) or "")
-                for kw in ("label", "value", None):
-                    try:
-                        if kw:
-                            await loc.select_option(**{kw: opt}, timeout=8000)
-                        else:
-                            await loc.select_option(opt, timeout=8000)
-                        return True
-                    except Exception:
-                        continue
-        elif "check" in act or "uncheck" in act:
-            want = "check" in act
-            loc = await _resolve_locator(page, str(act.get("check") or act.get("uncheck") or ""), kind="check")
-            if loc is not None:
-                await (loc.check if want else loc.uncheck)(timeout=8000)
-                return True
-        elif "click" in act:
-            loc = await _resolve_locator(page, str(act.get("click") or ""), kind="click")
-            if loc is not None:
-                await loc.click(timeout=8000)
-                return True
-        elif "wait" in act:
-            await page.wait_for_timeout(max(0, min(int(act.get("wait") or 500), 10000)))
+        if kind == "fill":
+            await loc.fill(str(act.get("value", "") if act.get("value") is not None else ""), timeout=8000)
+        elif kind == "select":
+            opt = str(act.get("value", act.get("option", "")) or "")
+            # The string form matches an option by value or label in Playwright.
+            await loc.select_option(opt, timeout=8000)
+        elif kind in {"check", "uncheck"}:
+            await (loc.check if kind == "check" else loc.uncheck)(timeout=8000)
+        elif kind == "click":
+            await loc.click(timeout=8000)
     except Exception:
-        return False
-    return False
+        # An action may affect the page before Playwright reports an error.
+        return {**receipt, "status": "outcome_unknown", "matches": count}
+    return {**receipt, "status": "completed", "matches": count}
 
 
 # Named viewport sizes (px) — a layout criterion ("no horizontal scroll on mobile") is
@@ -1181,18 +1173,15 @@ async def _browser_render_async(url: str, wait_selector: str | None, limit: int,
                     actions: list[dict] | None = None,
                     viewport: dict | None = None,
                     extract_fragment: bool = False,
-                    page_metadata: dict[str, Any] | None = None) -> tuple[str, str, str, int, dict | None, int | None, str]:
+                    page_metadata: dict[str, Any] | None = None) -> tuple[str, str, str, int, dict | None, int | None, str, dict]:
     """Render a page with Playwright, optionally performing interaction steps (fill /
     select / check / click / wait) before capturing the DOM — so an interaction criterion
     ("after typing X and clicking Calculate the DOM shows Network: …") is verified against
     the ACTUAL post-interaction DOM, not a static render. When `viewport` is given, the page
-    is sized to it and horizontal overflow is measured (positive layout evidence). Returns
-    (title, url, body, applied, viewport_signal, HTTP status, Retry-After) where `applied` counts real interactions
-    that resolved+ran and `viewport_signal` is {'checked':True,'width':W,'no_hoverflow':bool}
-    (or None when no viewport was requested). Runs in a worker thread (see tool_browser):
-    the worker owns its event loop and browser lifecycle."""
+    is sized to it and horizontal overflow is measured. The final observation records
+    the requested selector and each action independently of the visible text."""
     import asyncio
-    from playwright.async_api import async_playwright
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         try:
@@ -1206,18 +1195,32 @@ async def _browser_render_async(url: str, wait_selector: str | None, limit: int,
             status = response.status if response is not None else None
             retry_after = str(response.headers.get("retry-after", ""))[:128] if response is not None else ""
             if status is not None and not 200 <= status < 300:
-                return "", page.url, "", 0, None, status, retry_after
+                return "", page.url, "", 0, None, status, retry_after, {}
+            wait_receipt = None
             if wait_selector:
+                wait_receipt = {"selector": wait_selector[:500], "status": "matched"}
                 try:
                     await page.wait_for_selector(wait_selector, timeout=8000)
+                except PlaywrightTimeoutError:
+                    wait_receipt["status"] = "timeout"
                 except Exception:
-                    pass
+                    wait_receipt["status"] = "selector_error"
             applied = 0
-            if actions:
-                for act in actions:
-                    if await _apply_action(page, act):
-                        applied += 1
-                await page.wait_for_timeout(300)  # let the DOM settle after interactions
+            receipts = []
+            ready = wait_receipt is None or wait_receipt["status"] == "matched"
+            for index, act in enumerate(actions or [], start=1):
+                kind = _browser_action_kind(act)
+                detail = await _apply_action(page, act, kind) if ready else {"status": "skipped"}
+                receipts.append({"step": index, "action": kind, **detail})
+                ready = detail["status"] == "completed"
+                if ready and kind in BROWSER_CHANGE_ACTIONS:
+                    applied += 1
+            observation = {"wait": wait_receipt, "actions": receipts}
+            if applied:
+                try:
+                    await page.wait_for_timeout(300)  # let the DOM settle after interactions
+                except Exception as exc:
+                    observation["dom_read_error"] = type(exc).__name__
             vp_signal = None
             if viewport:
                 try:
@@ -1234,22 +1237,29 @@ async def _browser_render_async(url: str, wait_selector: str | None, limit: int,
                     vp_signal = {"checked": True, "width": int(viewport["width"]), "no_hoverflow": fits}
                 except Exception:
                     vp_signal = None   # measurement failed → no viewport verdict (honest)
-            fragment = unquote(urlsplit(page.url).fragment or urlsplit(url).fragment)
-            if (extract_fragment and fragment) or page_metadata is not None:
-                from bs4 import BeautifulSoup
-                from webskill.infrastructure.search.web_runtime import (
-                    _available_fragments, _extract_page_links, _extract_readable_text,
-                )
+            title = body = ""
+            try:
+                fragment = unquote(urlsplit(page.url).fragment or urlsplit(url).fragment)
+                if (extract_fragment and fragment) or page_metadata is not None:
+                    from bs4 import BeautifulSoup
+                    from webskill.infrastructure.search.web_runtime import (
+                        _available_fragments, _extract_page_links, _extract_readable_text,
+                    )
 
-                soup = BeautifulSoup(await page.content(), "html.parser")
-                body = _extract_readable_text(soup, limit, fragment=fragment if extract_fragment else "")
-                if page_metadata is not None:
-                    links, links_truncated = _extract_page_links(soup, page.url)
-                    page_metadata.update(links=links, links_truncated=links_truncated,
-                                         available_fragments=_available_fragments(soup))
-            else:
-                body = (await page.inner_text("body") or "")[:limit]
-            return await page.title(), page.url, body, applied, vp_signal, status, retry_after
+                    soup = BeautifulSoup(await page.content(), "html.parser")
+                    body = _extract_readable_text(soup, limit, fragment=fragment if extract_fragment else "")
+                    if page_metadata is not None:
+                        links, links_truncated = _extract_page_links(soup, page.url)
+                        page_metadata.update(links=links, links_truncated=links_truncated,
+                                             available_fragments=_available_fragments(soup))
+                else:
+                    body = (await page.inner_text("body") or "")[:limit]
+                title = await page.title()
+            except Exception as exc:
+                if not (wait_receipt or receipts):
+                    raise
+                observation["dom_read_error"] = type(exc).__name__
+            return title, page.url, body, applied, vp_signal, status, retry_after, observation
         finally:
             close_task = asyncio.create_task(browser.close())
             try:
@@ -1362,8 +1372,10 @@ def tool_browser(*, url: str, wait_selector: str | None = None, max_chars: int =
         return {"text": f"ERROR: HTTP {status} ({final_url})", "ok": False,
                 "error": "http_error", "status_code": status, "url": final_url}
     text = (text or "").strip()
-    if not text:
-        return {"text": f"[browser: {final_url}] страница отрендерилась, но видимого текста нет", "ok": False}
+    observation = headers[1] if len(headers) > 1 else {}
+    wait_receipt = observation.get("wait")
+    wait_ok = not wait_selector or bool(wait_receipt and wait_receipt["status"] == "matched")
+    action_receipts = observation.get("actions") or []
     # A real render IS a verdict: the page LOADED (page_open) and the returned DOM text is
     # genuine visible-text evidence — unlike a bundle grep. `interacted` = a real fill/
     # select/check/click actually resolved and ran, so an interaction criterion can require
@@ -1375,15 +1387,25 @@ def tool_browser(*, url: str, wait_selector: str | None = None, max_chars: int =
         for action in (steps or [])
         if isinstance(action, dict) and BROWSER_CHANGE_ACTIONS.intersection(action)
     )
-    invalid_steps = any(
-        not isinstance(action, dict)
-        or not ({"wait"} | BROWSER_CHANGE_ACTIONS).intersection(action)
-        for action in (steps or [])
+    actions_complete = (
+        all(_browser_action_kind(action) != "invalid" for action in (steps or []))
+        and applied == requested_interactions
+        and all(receipt["status"] == "completed" for receipt in action_receipts)
     )
-    actions_complete = not invalid_steps and applied == requested_interactions
-    interacted = requested_interactions > 0 and actions_complete
+    verified = wait_ok and actions_complete and "dom_read_error" not in observation
+    interacted = requested_interactions > 0 and verified
     act_note = ""
-    if steps:
+    if wait_selector:
+        wait_status = wait_receipt["status"] if wait_receipt else "unconfirmed"
+        act_note = f"[ожидание элемента {wait_selector[:500]}: {wait_status}]\n"
+    if action_receipts:
+        step_status = "\n".join(
+            f"{receipt['step']}. {receipt['action']} {receipt.get('target', '')}: {receipt['status']}"
+            + (f" (совпадений: {receipt['matches']})" if "matches" in receipt else "")
+            for receipt in action_receipts
+        )
+        act_note += f"[действия]\n{step_status}\n"
+    elif steps:
         done = "; ".join(
             (f"fill {a.get('fill')}={a.get('value')}" if "fill" in a else
              f"select {a.get('select')}={a.get('value')}" if "select" in a else
@@ -1392,7 +1414,9 @@ def tool_browser(*, url: str, wait_selector: str | None = None, max_chars: int =
              f"click {a.get('click')}" if "click" in a else f"wait {a.get('wait')}")
             for a in steps if isinstance(a, dict)
         )
-        act_note = f"[после действий ({applied}): {done}]\n"
+        act_note += f"[после действий ({applied}): {done}]\n"
+    if not verified and text:
+        act_note += "[ниже видимый текст страницы на момент остановки проверки]\n"
     vp_note = ""
     if vp_signal:
         fit = "нет горизонтального переполнения" if vp_signal["no_hoverflow"] else "ЕСТЬ горизонтальный скролл"
@@ -1403,7 +1427,7 @@ def tool_browser(*, url: str, wait_selector: str | None = None, max_chars: int =
     sources = excerpt_sources(
         run_id=_current_run_id(), tool="browser", url=final_url,
         text=text, fetched_at=time.time(),
-    ) if actions_complete else []
+    ) if verified and text else []
     for source in sources:
         source["title"] = redact_text(str(title or ""))[:300]
     # The cited excerpts contain observed DOM only. Input/action echoes remain
@@ -1411,16 +1435,27 @@ def tool_browser(*, url: str, wait_selector: str | None = None, max_chars: int =
     page_body = "\n\n".join(format_source(source) for source in sources) if sources else text
     if sources:
         page_body = _READ_EXCERPT_LABEL + "\n\n" + page_body
-    presented = envelope(f"TITLE: {title}\n\n{page_body}", source=final_url)
+    presented = (envelope(f"TITLE: {title}\n\n{page_body}", source=final_url) if text
+                 else "Страница отрендерилась, но видимого текста нет.")
+    if observation.get("dom_read_error"):
+        note = f"Не удалось полностью прочитать состояние страницы после действий ({observation['dom_read_error']})."
+        presented = f"{note}\n{presented}" if text else note
     result = {
         "text": f"[browser: {final_url}]\n{vp_note}{act_note}{presented}",
-        "ok": actions_complete,
-        "verifier": True,
+        "ok": verified and bool(text),
+        "verifier": bool(text) and wait_ok and "dom_read_error" not in observation,
         "evidence": (f"TITLE: {title}\n{text}")[:8000],   # DOM only — no action echo
         "interacted": interacted,
         "viewport": vp_signal,   # {checked,width,no_hoverflow} or None — drives layout verdict
         "sources": sources,
+        "observation": {"url": final_url, "status_code": status, "visible_text": bool(text), **observation},
     }
-    if not actions_complete:
+    if not wait_ok:
+        result["error"] = "browser_wait_unconfirmed"
+    elif not actions_complete:
         result["error"] = "browser_actions_incomplete"
+    elif "dom_read_error" in observation:
+        result["error"] = "browser_observation_failed"
+    elif not text:
+        result["error"] = "browser_no_visible_text"
     return result

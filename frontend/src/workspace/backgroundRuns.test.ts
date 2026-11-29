@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StreamCodeAgentArgs, StreamHandlers } from "../api/codeAgent";
 
-const fake = vi.hoisted(() => ({ handlers: [] as StreamCodeAgentArgs[], cancels: [] as string[], input: vi.fn(), cancel: vi.fn(),
+const fake = vi.hoisted(() => ({ handlers: [] as StreamCodeAgentArgs[], cancels: [] as string[], input: vi.fn(), cancel: vi.fn(), result: vi.fn(),
   resumed: [] as (StreamHandlers & { signal?: AbortSignal })[] }));
 vi.mock("../api/codeAgent", () => ({
   sendCodeAgentInput: fake.input,
+  getCodeAgentRunResult: fake.result,
   streamCodeAgent: (args: StreamCodeAgentArgs) => {
     fake.handlers.push(args);
     return new Promise<void>(() => {});
@@ -18,13 +19,14 @@ vi.mock("../api/codeAgent", () => ({
     return fake.cancel(id);
   },
 }));
-import { send, resume, stop, steer, getSnapshot, seed, setPersist } from "./backgroundRuns";
+import { send, resume, stop, steer, getSnapshot, seed, setPersist, recoverDisconnectedRuns } from "./backgroundRuns";
 import { isAcceptedAnswer } from "./answerLifecycle";
 import { uploadResource } from "../api/resources";
 
 beforeEach(() => {
   fake.cancels.length = 0;
   fake.cancel.mockReset().mockImplementation(async (id: string) => ({ ok: true, state: "stopped", run_id: id }));
+  fake.result.mockReset().mockResolvedValue({ status: "interrupted" });
 });
 
 describe("server history reference", () => {
@@ -73,6 +75,7 @@ describe("step notes", () => {
     expect(getSnapshot(sessionId).turns.at(-1)).toMatchObject({ text: "", stepNotes: [{ id: "first-note", step: 1, text: "Читаю файл.", toolCallIndex: 0 }] });
     handler.onEvent?.({ type: "reasoning_delta", step: 2, text: "Думаю над результатом" });
     handler.onError?.(new Error("connection lost"));
+    await vi.waitFor(() => expect(getSnapshot(sessionId).running).toBe(false));
     const saved = JSON.parse(JSON.stringify(getSnapshot(sessionId).turns));
     seed(sessionId, saved);
     const agent = getSnapshot(sessionId).turns.at(-1)!;
@@ -223,6 +226,77 @@ describe("attachment history", () => {
 });
 
 describe("SSE run ownership", () => {
+  it("restores the existing turn and ledger when EOF hides the durable done event", async () => {
+    const args = { sessionId: "journal-result", text: "проверь", mode: "code" as const, projectRoot: "", model: "auto" };
+    const persist = vi.fn();
+    const resumedBefore = fake.resumed.length;
+    setPersist(args.sessionId, persist);
+    send(args);
+    const stream = fake.handlers.at(-1)!;
+    const runId = stream.runId!;
+    const agentId = getSnapshot(args.sessionId).turns.at(-1)?.id;
+    const final = { type: "final_response" as const, step: 1, text: "Готово.", citations: [
+      { source_id: "w_1", status: "matched" as const, claim_support: "not_assessed" as const },
+    ] };
+    const done = { type: "done" as const, ok: true, steps: 1, run_id: runId, stop_reason: "answer" as const,
+      error: null, answer_status: "complete", completion_status: "confirmed",
+      criteria: [{ text: "условие", status: "confirmed", verifier: "pytest" }] };
+    fake.result.mockResolvedValue({ status: "terminal", final_response: final, done });
+    stream.onRunId?.(runId);
+    stream.onEvent?.(final);
+    stream.onError?.(new Error("EOF after final"));
+
+    await vi.waitFor(() => expect(getSnapshot(args.sessionId).turns.at(-1)).toMatchObject({
+      id: agentId, runId, text: "Готово.", answerState: "accepted",
+      citations: final.citations, completionStatus: "confirmed", criteria: done.criteria,
+    }));
+    expect(getSnapshot(args.sessionId).taskLedger.filter(item => item.type === "final")).toHaveLength(1);
+    expect(fake.result).toHaveBeenCalledTimes(1);
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(fake.resumed).toHaveLength(resumedBefore);
+  });
+
+  it("rechecks the same attempt after a longer disconnection", async () => {
+    vi.useFakeTimers();
+    try {
+      const args = { sessionId: "journal-reconnect", text: "проверь", mode: "code" as const, projectRoot: "", model: "auto" };
+      send(args);
+      const stream = fake.handlers.at(-1)!;
+      const runId = stream.runId!;
+      fake.result.mockRejectedValue(new Error("нет соединения"));
+      stream.onRunId?.(runId);
+      stream.onEvent?.({ type: "delta", step: 1, text: "Черновик" });
+      stream.onError?.(new Error("пропало соединение"));
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(getSnapshot(args.sessionId).turns.at(-1)).toMatchObject({ answerState: "interrupted", recoveryAttempt: 0 });
+
+      fake.result.mockResolvedValue({ status: "terminal",
+        final_response: { type: "final_response", step: 1, text: "Файл проверен." },
+        done: { type: "done", ok: true, steps: 1, run_id: runId, stop_reason: "answer", error: null, completion_status: "confirmed" },
+      });
+      recoverDisconnectedRuns();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getSnapshot(args.sessionId).turns.at(-1)).toMatchObject({
+        runId, text: "Файл проверен.", answerState: "accepted", error: null, recoveryAttempt: undefined, completionStatus: "confirmed",
+      });
+      expect(fake.result).toHaveBeenLastCalledWith(runId, args.sessionId, 0, undefined, undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cannot recover an earlier terminal result when Resume loses its attempt marker", () => {
+    const sessionId = "lost-resume-attempt";
+    const runId = "resume-old-result";
+    seed(sessionId, [{ kind: "agent", id: "old-turn", runId, text: "старый черновик", toolCalls: [], running: false }]);
+    resume(sessionId, "old-turn", runId);
+    const stream = fake.resumed.at(-1)!;
+    stream.onRunId?.(runId);
+    stream.onError?.(new Error("EOF before run_resumed"));
+    expect(fake.result).not.toHaveBeenCalled();
+    expect(getSnapshot(sessionId).turns.at(-1)).toMatchObject({ answerState: "interrupted", resumable: true });
+  });
+
   it("ignores cancelled callbacks while a new run owns the session", async () => {
     const sessionId = "stale-events";
     const args = { sessionId, text: "first", mode: "code" as const, projectRoot: "", model: "auto" };

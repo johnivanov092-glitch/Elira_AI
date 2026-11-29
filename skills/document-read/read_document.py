@@ -106,19 +106,40 @@ def read_pdf(path: Path) -> dict[str, Any]:
                     method = "pdfplumber"
                 except Exception as exc:
                     errors.append({"page": number, "code": "fallback_text_failed", "message": str(exc)})
+            table_count = 0
             try:
                 for index, rows in enumerate(source.extract_tables() or [], 1):
                     tables.append({"page": number, "index": index, "rows": rows})
+                    table_count = index
             except Exception as exc:
+                table_count = None
                 errors.append({"page": number, "code": "table_extraction_failed", "message": str(exc)})
             try:
                 images = len(source.images)
             except Exception:
-                images = 0
-            pages.append({"page": number, "text": text, "method": method, "chars": len(text), "images": images})
+                images = None
+            try:
+                vector_drawings = bool(source.lines or source.rects or source.curves)
+            except Exception:
+                vector_drawings = None
+            pages.append({"page": number, "text": text, "method": method, "chars": len(text), "images": images or 0,
+                          "table_count": table_count, "embedded_images": images, "vector_drawings": vector_drawings})
     missing = [item["page"] for item in pages if not item["text"].strip()]
+    footer_only = no_body_text(pages)
+    without_body = set(missing) | set(footer_only)
+    coverage = {
+        "body_text_pages": [item["page"] for item in pages if item["page"] not in without_body],
+        "no_text_pages": missing,
+        "footer_only_pages": footer_only,
+        "table_pages": [item["page"] for item in pages if item["table_count"]],
+        "table_extraction_failed_pages": [item["page"] for item in pages if item["table_count"] is None],
+        "visual_review_pages": [item["page"] for item in pages if item["embedded_images"] or item["vector_drawings"]],
+        "visual_detection_failed_pages": [item["page"] for item in pages
+                                          if item["embedded_images"] is None or item["vector_drawings"] is None],
+    }
     return {"text": "\n\n".join(f"=== Страница {p['page']} ===\n{p['text']}" for p in pages),
-            "pages": pages, "tables": tables, "ocr_required": missing, "no_body_text": no_body_text(pages),
+            "pages": pages, "tables": tables, "ocr_required": missing, "no_body_text": footer_only,
+            "page_coverage": coverage,
             "errors": errors, "complete": not missing and not errors}
 
 
@@ -293,6 +314,8 @@ def main() -> int:
             args.json_output.write_text(json.dumps(result, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8", newline="\n")
         end = args.offset + args.max_chars
         summary = {key: result[key] for key in ("ok", "source", "format", "complete", "ocr_required", "no_body_text", "errors")}
+        if "page_coverage" in result:
+            summary["page_coverage"] = result["page_coverage"]
         summary.update(text=text[args.offset:end], total_chars=len(text), offset=args.offset,
                        truncated=end < len(text), next_offset=end if end < len(text) else None,
                        page_count=len(result.get("pages", [])), table_count=len(result["tables"]),

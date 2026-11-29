@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -807,6 +808,78 @@ def test_job_reconnects_to_logs_and_terminal_state_after_backend_restart(tmp_pat
     assert Path(str(legacy["log_path"])) == legacy_path
     assert "DURABLE_JOB_STARTED" in legacy["text"]
     assert "DURABLE_JOB_DONE" in legacy["text"]
+
+
+def test_job_artifact_receipt_survives_recovery_and_nonzero_exit(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "updated.bin").write_bytes(b"old")
+    (project / "same.bin").write_bytes(b"same")
+    (project / "directory").mkdir()
+    payload = project / "build_payload.py"
+    payload.write_text(
+        "from pathlib import Path\n"
+        "Path('updated.bin').write_bytes(b'new')\n"
+        "Path('created.bin').write_bytes(b'product')\n"
+        "raise SystemExit(7)\n",
+        encoding="utf-8",
+    )
+    command = f'"{sys.executable}" "{payload}"'
+    started = _run_python(
+        f"""
+        import json
+        from pathlib import Path
+        from app.application.code_agent.tools._run import tool_run_server
+        result = tool_run_server(
+            Path({str(project)!r}), kind='job', command={command!r},
+            expected_artifacts=['created.bin', 'updated.bin', 'same.bin', 'missing.bin', 'directory'],
+        )
+        print(json.dumps(result))
+        """,
+        data_dir=data_dir,
+    )
+    pid = started["pid"]
+    assert started["attempt_id"] == started["job_id"]
+    assert started["artifact_receipt"]["attempt_id"] == started["job_id"]
+
+    recovered = _run_python(
+        f"""
+        import json
+        import time
+        from pathlib import Path
+        from app.application.code_agent.tools._run import recover_background_jobs, tool_run_server
+        path = Path({str(project)!r})
+        recover_background_jobs()
+        deadline = time.monotonic() + 8
+        result = tool_run_server(path, action='logs', kind='job', pid={pid})
+        while result.get('status') == 'running' and time.monotonic() < deadline:
+            time.sleep(0.05)
+            result = tool_run_server(path, action='logs', kind='job', pid={pid})
+        (path / 'updated.bin').write_bytes(b'later')
+        repeated = tool_run_server(path, action='logs', kind='job', pid={pid})
+        print(json.dumps(dict(result=result, repeated=repeated)))
+        """,
+        data_dir=data_dir,
+    )
+    result = recovered["result"]
+    assert result["status"] == "failed" and result["exit_code"] == 7 and result["ok"] is False
+    assert result["recovered"] is True
+    receipt = result["artifact_receipt"]
+    assert receipt == recovered["repeated"]["artifact_receipt"]
+    assert receipt["attempt_id"] == result["attempt_id"] == started["attempt_id"]
+    assert receipt["status"] == "observed"
+    files = {Path(item["path"]).name: item for item in receipt["artifacts"]}
+    assert {name: item["status"] for name, item in files.items()} == {
+        "created.bin": "new", "updated.bin": "changed", "same.bin": "unchanged",
+        "missing.bin": "missing", "directory": "unreadable",
+    }
+    assert files["created.bin"]["before"] == {"status": "missing"}
+    assert files["updated.bin"]["before"]["sha256"] == hashlib.sha256(b"old").hexdigest()
+    assert files["updated.bin"]["after"]["sha256"] == hashlib.sha256(b"new").hexdigest()
+    assert files["created.bin"]["after"]["size_bytes"] == len(b"product")
+    assert files["directory"]["after"] == {"status": "unreadable", "reason": "not_regular_file"}
+    assert files["created.bin"]["after"]["sha256"] in result["text"]
 
 
 def test_failed_job_exit_is_recovered_explicitly(tmp_path: Path) -> None:

@@ -109,6 +109,8 @@ def aggregate_csv(path: Path, *, filters: list[Any] | None = None, group_by: lis
     aggregates = list(aggregates or [{"fn": "count"}])
     columns, rows = _read(path)
     _validate(columns, filters, group_by, aggregates)
+    numeric_columns = dict.fromkeys(item["column"] for item in aggregates if item["fn"] in {"sum", "avg", "min", "max"})
+    distinct_columns = dict.fromkeys(item["column"] for item in aggregates if item["fn"] == "count_distinct")
     groups: dict[tuple[str, ...], dict[str, Any]] = {}
     total = matched = 0
     skipped: dict[str, int] = {}
@@ -120,14 +122,11 @@ def aggregate_csv(path: Path, *, filters: list[Any] | None = None, group_by: lis
         key = tuple(str(row.get(column) or "").strip() for column in group_by)
         state = groups.setdefault(key, {"count": 0, "values": {}, "distinct": {}})
         state["count"] += 1
-        for aggregate in aggregates:
-            column = aggregate.get("column")
-            if aggregate["fn"] == "count" or not column:
-                continue
+        for column in distinct_columns:
             cell = str(row.get(column) or "").strip()
-            if aggregate["fn"] == "count_distinct":
-                state["distinct"].setdefault(column, set()).add(cell.casefold())
-                continue
+            state["distinct"].setdefault(column, set()).add(cell.casefold())
+        for column in numeric_columns:
+            cell = str(row.get(column) or "").strip()
             number = _number(cell)
             if number is None:
                 skipped[column] = skipped.get(column, 0) + 1
@@ -156,7 +155,8 @@ def aggregate_csv(path: Path, *, filters: list[Any] | None = None, group_by: lis
                 entry[label] = plain(max(values))
         results.append(entry)
     out: dict[str, Any] = {"ok": True, "file": path.name, "columns": columns, "rows_total": total,
-                           "rows_matched": matched, "filters": filters, "group_by": group_by, "results": results}
+                           "rows_matched": matched, "filters": filters, "group_by": group_by, "aggregates": aggregates,
+                           "groups_total": len(groups), "groups_returned": len(results), "results": results}
     if len(groups) > _MAX_GROUPS:
         out["note"] = f"показаны первые {_MAX_GROUPS} групп из {len(groups)}"
     if skipped:

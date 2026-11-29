@@ -2,11 +2,217 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+import os
+import shlex
+import subprocess
+import sys
 
 import pytest
 
 from app.application.code_agent.run_evidence import EvidenceKind, RunEvidence
-from app.application.code_agent.taskspec import CriteriaTracker, TaskSpec
+from app.application.code_agent.taskspec import CriteriaTracker, TaskSpec, requirement_id
+
+
+def test_named_pytest_checks_bind_current_native_results_to_exact_requirements(monkeypatch):
+    pause = "Пауза останавливает планету, проверка pytest `checks/test_orbit.py::test_pause[360]`"
+    catalog = "Поиск и фильтр каталога работают вместе"
+    evidence = RunEvidence(task_spec=TaskSpec(goal="Проверить сайт", success_criteria=[pause, catalog]))
+    monkeypatch.setattr(evidence, "_checks_since_ms", 100)
+    tracker = evidence.criteria
+    catalog_tag = tracker.items[1]["requirement_id"].removeprefix("req-")
+    pause_id = "checks/test_orbit.py::test_pause[360]"
+    catalog_id = f"checks/test_orbit.py::test_elira_requirement_{catalog_tag}"
+
+    observation = {"test_exit_code": 1, "test_exit_source": "runner", "test_pid": 23,
+                   "test_progress": {"pytest_cases": [
+                       {"pid": 23, "name": pause_id, "status": "failed", "phase": "call",
+                        "started_at_ms": 101, "message": "планета продолжает движение"},
+                       {"pid": 23, "name": catalog_id, "status": "passed", "started_at_ms": 102},
+                       {"pid": 99, "name": pause_id, "status": "passed", "started_at_ms": 103},
+                   ]}}
+    assert evidence.record_criterion_check("run_bash", {"command": "pytest"}, observation, "", False)
+    assert tracker.completion_status() == "failed"
+    assert [row["status"] for row in tracker.report()] == ["failed", "confirmed"]
+    assert tracker.report()[0]["evidence"].endswith("планета продолжает движение")
+
+    evidence.invalidate_checks()
+    assert not evidence.record_criterion_check("run_bash", {"command": "pytest"}, observation, "", False)
+    assert tracker.completion_status() == "unverified"
+
+
+def test_named_pytest_check_ignores_unrelated_case_stdout_and_incomplete_runner(monkeypatch):
+    criterion = "Пауза работает, проверка pytest `checks/test_orbit.py::test_pause`"
+    evidence = RunEvidence(task_spec=TaskSpec(goal="Проверить сайт", success_criteria=[criterion]))
+    monkeypatch.setattr(evidence, "_checks_since_ms", 100)
+    args = {"command": "pytest checks/test_orbit.py::test_pause"}
+    text = "checks/test_orbit.py::test_pause PASSED"
+    assert not evidence.record_criterion_check("run_bash", args, {"exit_code": 0}, text, True)
+
+    case = {"pid": 23, "name": "other/test_orbit.py::test_pause", "status": "passed", "started_at_ms": 101}
+    output = {"test_exit_code": 0, "test_exit_source": "runner", "test_pid": 23,
+              "test_progress": {"pytest_cases": [case]}}
+    assert not evidence.record_criterion_check("run_bash", args, output, text, True)
+    case["name"] = "checks/test_orbit.py::test_pause"
+    for incomplete in ({"test_exit_code": 2}, {"test_exit_source": "unverified"},
+                       {"test_progress": {"pytest_cases": [case], "pytest_cases_truncated": True}}):
+        assert not evidence.record_criterion_check("run_bash", args, {**output, **incomplete}, text, False)
+    case["status"] = "skipped"
+    assert not evidence.record_criterion_check("run_bash", args, output, text, True)
+    assert evidence.criteria.completion_status() == "unverified"
+
+
+@pytest.mark.parametrize(("remaining_case", "exit_code", "expected"), [
+    ({"status": "passed"}, 1, "confirmed"),  # pytest may fail outside the bound module
+    ({"status": "failed", "phase": "call", "message": "Неверный размер"}, 1, "failed"),
+    ({"status": "failed", "phase": "setup"}, 1, "unverified"),
+    ({"status": "skipped"}, 0, "unverified"),
+    ({"status": "passed", "started_at_ms": 99}, 0, "unverified"),
+])
+def test_tagged_pytest_module_requires_current_cases_from_the_same_file(
+    monkeypatch, remaining_case, exit_code, expected,
+):
+    evidence = RunEvidence(task_spec=TaskSpec(goal="Проверить", success_criteria=["Импортирует TIFF"]))
+    monkeypatch.setattr(evidence, "_checks_since_ms", 100)
+    tag = evidence.criteria.items[0]["requirement_id"].removeprefix("req-")
+    module = f"tests/test_elira_requirement_{tag}.py"
+    failing_nodeid = f"{module}::TestTiffImport::test_bigtiff"
+    output = {
+        "test_exit_code": exit_code, "test_exit_source": "windows_process", "test_pid": 23,
+        "test_progress": {"pytest_collection": {"23": {"selected": 3, "filtered": False}}, "pytest_cases": [
+            {"pid": 23, "name": f"{module}::TestTiffImport::test_tiff", "status": "passed", "started_at_ms": 101},
+            {"pid": 23, "name": failing_nodeid.replace("/", "\\"), "started_at_ms": 102, **remaining_case},
+            {"pid": 23, "name": "tests/test_unrelated.py::test_fn", "status": "failed", "started_at_ms": 103},
+        ]},
+    }
+    evidence.record_criterion_check("run_bash", {"command": "python -m pytest"}, output, "", exit_code == 0)
+    assert evidence.criteria.completion_status() == expected
+    assert evidence.has_current_passing_verification == (expected == "confirmed")
+    if expected == "failed":
+        assert evidence.criteria.report()[0]["evidence"] == f"{failing_nodeid} — Неверный размер"
+
+
+def test_ambiguous_tagged_pytest_modules_revoke_prior_confirmation(monkeypatch):
+    evidence = RunEvidence(task_spec=TaskSpec(goal="Проверить", success_criteria=["Импортирует TIFF"]))
+    monkeypatch.setattr(evidence, "_checks_since_ms", 100)
+    tag = evidence.criteria.items[0]["requirement_id"].removeprefix("req-")
+    module = f"test_elira_requirement_{tag}.py"
+    first = {"pid": 23, "name": f"tests/{module}::test_read", "status": "passed", "started_at_ms": 101}
+    output = {"test_exit_code": 0, "test_exit_source": "runner", "test_pid": 23,
+              "test_progress": {"pytest_cases": [first], "pytest_collection": {"23": {
+                  "selected": 1, "filtered": False,
+              }}}}
+    assert evidence.record_criterion_check("run_bash", {}, output, "", True)
+    assert evidence.has_current_passing_verification
+
+    output["test_progress"]["pytest_cases"].append({**first, "name": f"copied/{module}::test_read"})
+    assert evidence.record_criterion_check("run_bash", {}, output, "", True)
+    assert evidence.criteria.completion_status() == "unverified"
+    assert not evidence.has_current_passing_verification
+
+
+def test_file_tag_requires_collection_metadata_for_correct_runner(monkeypatch):
+    evidence = RunEvidence(task_spec=TaskSpec(goal="Проверить", success_criteria=["Импортирует TIFF"]))
+    monkeypatch.setattr(evidence, "_checks_since_ms", 100)
+    tag = evidence.criteria.items[0]["requirement_id"].removeprefix("req-")
+    case = {"pid": 23, "name": f"tests/test_elira_requirement_{tag}.py::test_read",
+            "status": "passed", "started_at_ms": 101}
+    output = {"test_exit_code": 0, "test_exit_source": "runner", "test_pid": 23,
+              "test_progress": {"pytest_cases": [case], "pytest_collection": {"99": {
+                  "selected": 1, "filtered": False,
+              }}}}
+    assert not evidence.record_criterion_check("run_bash", {}, output, "", True)
+    assert not evidence.has_current_passing_verification
+    assert evidence.criteria.completion_status() == "unverified"
+
+
+def test_pytest_explicit_parameter_binding_takes_precedence_over_module_tag(monkeypatch):
+    nodeid = "checks/test_import.py::test_read[big::le]"
+    criterion = f"Импортирует TIFF, проверка pytest `{nodeid}`"
+    evidence = RunEvidence(task_spec=TaskSpec(goal="Проверить", success_criteria=[criterion]))
+    monkeypatch.setattr(evidence, "_checks_since_ms", 100)
+    tag = evidence.criteria.items[0]["requirement_id"].removeprefix("req-")
+    same_tag = f"tests/test_elira_requirement_{tag}.py::test_other"
+    output = {"test_exit_code": 1, "test_exit_source": "runner", "test_pid": 23,
+              "test_progress": {"pytest_cases": [
+                  {"pid": 23, "name": nodeid, "status": "passed", "started_at_ms": 101},
+                  {"pid": 23, "name": same_tag, "status": "failed", "phase": "call", "started_at_ms": 102},
+              ]}}
+    assert evidence.record_criterion_check("run_server", {}, output, "", False)
+    assert evidence.criteria.completion_status() == "confirmed"
+
+
+def test_gui_criterion_requires_matching_observation_in_the_bound_pytest_case(monkeypatch):
+    criterion = "GUI `Сохранить` → `Готово`"
+    spec = TaskSpec(goal="Проверить интерфейс", success_criteria=[criterion])
+    evidence = RunEvidence(task_spec=spec)
+    monkeypatch.setattr(evidence, "_checks_since_ms", 100)
+    tag = evidence.criteria.items[0]["requirement_id"].removeprefix("req-")
+    proof = {"action": "Сохранить", "result_kind": "text", "result": "Готово"}
+    case = {"pid": 23, "name": f"tests/test_gui.py::test_elira_requirement_{tag}",
+            "status": "passed", "started_at_ms": 101}
+    unrelated = {**case, "name": "tests/test_gui.py::test_unrelated", "gui_actions": [proof]}
+    output = {"test_exit_code": 0, "test_exit_source": "runner", "test_pid": 23,
+              "test_progress": {"pytest_cases": [case, unrelated]}}
+    text = "GUI Сохранить → Готово"
+    assert not evidence.record_criterion_check("run_bash", {"command": "pytest"}, output, text, True)
+    assert evidence.criteria.completion_status() == "unverified"
+
+    for wrong in ({**proof, "action": "Открыть"}, {**proof, "result": "Не готово"},
+                  {**proof, "result_kind": "canvas", "result": "canvas"}):
+        case["gui_actions"] = [wrong]
+        assert not evidence.record_criterion_check("run_bash", {}, output, text, True)
+    case["gui_actions"] = [proof]
+    assert evidence.record_criterion_check("run_server", {}, output, "", True)
+    row = evidence.criteria.report()[0]
+    assert row["status"] == "confirmed" and "GUI «Сохранить» → Готово" in row["evidence"]
+
+    # A report from the older, name-only proof cannot survive a restore.
+    tracker = CriteriaTracker.from_spec(spec)
+    tracker.restore_report([{k: v for k, v in row.items() if not k.startswith("proof_")}])
+    assert tracker.completion_status() == "unverified"
+    tracker.restore_report([row])
+    assert tracker.completion_status() == "confirmed"
+    evidence.invalidate_checks()
+    assert not evidence.record_criterion_check("run_server", {}, output, "", True)
+    assert evidence.criteria.completion_status() == "unverified"
+
+
+def test_regression_uses_same_native_test_and_changed_exact_source_across_resume(tmp_path):
+    from app.application.code_agent.run_observations import RunObservations
+    from app.application.code_agent.tools._run import tool_run_bash
+
+    target = tmp_path / "formatter.py"
+    target.write_text("VALUE = 1\n", encoding="utf-8")
+    criterion = "Регрессия `formatter.py`: форматтер возвращает правильный результат"
+    spec = TaskSpec(goal="Исправить форматтер", success_criteria=[criterion])
+    tag = requirement_id(criterion).removeprefix("req-")
+    test_file = tmp_path / f"test_elira_requirement_{tag}.py"
+    test_file.write_text("from formatter import VALUE\n\ndef test_value():\n    assert VALUE == 200\n",
+                         encoding="utf-8")
+    command_args = [sys.executable, "-B", "-m", "pytest", "-q", test_file.name]
+    args = {"command": subprocess.list2cmdline(command_args) if os.name == "nt" else shlex.join(command_args)}
+
+    def run(observations, exit_code):
+        observations.before_dispatch("run_bash", args, root=tmp_path)
+        result = tool_run_bash(tmp_path, **args)
+        assert result["test_exit_code"] == exit_code, result["text"]
+        status = "ok" if exit_code == 0 else "error"
+        observations.observe_result(name="run_bash", args=args, output=result, status=status,
+                                    text=result["text"], state_changed=False, root=tmp_path)
+        observations.complete_result(name="run_bash", args=args, output=result, status=status,
+                                     text=result["text"], ok=exit_code == 0, state_changed=False, verification="")
+        return observations.outcome.completion(observations.evidence)["completion_status"]
+
+    observations = RunObservations(task_spec=spec, durable_state={}, resume=False, project_root=tmp_path)
+    assert run(observations, 1) == "failed"
+    snapshot = observations.evidence.verification_snapshot()
+    assert len(snapshot["regressions"]) == 1
+    target.write_text("VALUE = 200\n", encoding="utf-8")
+    resumed = RunObservations(task_spec=spec, durable_state={"verification_proofs": snapshot},
+                              resume=True, project_root=tmp_path)
+    assert run(resumed, 0) == "confirmed"
+    target.write_text("VALUE = 300\n", encoding="utf-8")
+    assert resumed.outcome.completion(resumed.evidence)["completion_status"] == "unverified"
 
 
 def _record(

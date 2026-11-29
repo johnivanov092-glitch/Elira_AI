@@ -15,6 +15,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.application.code_agent.command_progress import command_digest
 from app.application.code_agent.tools._job_events import CommandEvents
@@ -780,6 +781,15 @@ def _with_events(result: dict, handle: _ServerHandle, observation: dict | None =
     if result.get("status") == "running":
         note += (f" Следующее событие: run_server(action='logs', pid={handle.pid}, "
                  f"after_event='{observation['event_cursor']}', wait_seconds=30).")
+    record = handle.job_record or {}
+    expected = record.get("expected_artifacts")
+    if expected:
+        receipt = record.get("artifact_receipt")
+        if not isinstance(receipt, dict) or receipt.get("attempt_id") != handle.job_id:
+            receipt = {"attempt_id": handle.job_id, "expected_artifacts": expected,
+                       "status": "pending" if handle.status == "running" else "unavailable"}
+        result["artifact_receipt"] = receipt
+        note += "\nНаблюдение файлов до и после команды: " + json.dumps(receipt, ensure_ascii=False)
     return {**result, **observation, "text": "\n".join(filter(None, (note.strip(), result.get("text"))))}
 
 
@@ -1266,7 +1276,7 @@ def _auto_verify_gui(handle: "_ServerHandle") -> str:
         pass
 
     if handle.port:
-        return "Web UI is ready for verification with the web-research skill.\n"
+        return "Web UI: use the web-research skill to check the HTTP response and page behavior.\n"
     else:
         bbox = _process_window_rect(handle.pid)
         if bbox is None:
@@ -1399,16 +1409,24 @@ def _process_observation(
 
 
 def _server_verdict(text: str, handle: "_ServerHandle | None", action: str) -> dict[str, Any]:
-    """Wrap a run_server result as a server_started VERIFIER verdict when a live server
-    with a real URL is known (list/logs of a running server). No live server → a plain
-    status result (ok True, no verifier), so it can't confirm a server criterion."""
+    """Promote a tracked local URL only after TCP accepts a connection."""
     if handle is None or not handle.port:
         return {"text": text, "ok": True}
     url = handle.url or f"http://localhost:{handle.port}"
+    host = urlsplit(url).hostname
+    local = host in {"localhost", "127.0.0.1", "::1"}
+    listening = _port_listening(handle.port, host=host) if local else None
+    endpoint = {"pid": handle.pid, "tcp_listening": listening, "http_verified": False}
+    if not listening:
+        reason = "TCP-соединение пока не принято" if listening is False else "TCP для этого адреса не проверялся"
+        return {"text": f"{text}\n  Кандидат URL: {url}. {reason}.",
+                "ok": True, "candidate_url": url, **endpoint}
     return {
-        "text": text, "ok": True, "verifier": True, "action": action,
+        "text": f"{text}\n  TCP: {url} принимает соединения. HTTP и состояние приложения ещё не проверены.",
+        "ok": True, "verifier": True, "action": action,
         "server_started": True, "actual_port": handle.port, "actual_url": url,
-        "evidence": f"dev server running via run_server: {url} (pid={handle.pid})",
+        "evidence": f"Tracked process PID {handle.pid}; TCP accepted a connection at {url}.",
+        **endpoint,
     }
 
 
@@ -1422,6 +1440,7 @@ def _tool_run_server_impl(
     kind: str = "server",
     wait_seconds: float = 0,
     after_event: str | None = None,
+    expected_artifacts: list[str] | None = None,
     _argv: list[str] | None = None,
     _display_command: str | None = None,
     _runtime_metadata: dict[str, Any] | None = None,
@@ -1441,6 +1460,15 @@ def _tool_run_server_impl(
     process_kind = (kind or "server").strip().lower()
     if process_kind not in {"server", "job"}:
         return {"text": "ERROR: kind must be 'server' or 'job'.", "ok": False}
+    artifact_paths: list[str] = []
+    if expected_artifacts is not None:
+        if act != "start" or process_kind != "job":
+            return {"text": "ERROR: expected_artifacts requires action='start' and kind='job'.", "ok": False}
+        if not isinstance(expected_artifacts, list) or any(
+            not isinstance(path, str) or not path.strip() or "\x00" in path for path in expected_artifacts
+        ):
+            return {"text": "ERROR: expected_artifacts must be an array of exact file paths.", "ok": False}
+        artifact_paths = list(dict.fromkeys(os.path.abspath(project_root / path) for path in expected_artifacts))
     # A cursor reader can observe a server that exited between this call and
     # the previous one. Jobs have their normal durable retention/recovery.
     tracked = None
@@ -1802,6 +1830,7 @@ def _tool_run_server_impl(
                 started_at=started_at,
                 command_argv=command_argv,
                 runtime_metadata={"foreground_shell": True} if _foreground_shell else _runtime_metadata,
+                expected_artifacts=artifact_paths,
             )
         # Binary: the server child writes its raw bytes straight to this fd; we
         # decode on read (_read_log_tail) so Windows OEM output isn't mangled.
@@ -2030,7 +2059,7 @@ def _tool_run_server_impl(
     parsed = None
     if process_kind == "server" and _expects_web_url(cleaned_command, port):
         parsed = _await_server_url(handle.log_path, time.monotonic() + _SERVER_URL_WAIT)
-    if parsed:
+    if parsed and not (_pre_bound and parsed[1] == port):
         actual_url, actual_port = parsed
         handle.url, handle.port = actual_url, actual_port
     elif port and not _pre_bound:
@@ -2066,14 +2095,11 @@ def _tool_run_server_impl(
         }, job_test_fields(handle.job_record, activity=observation.get("tree_activity", {}))), handle, observation)
 
     if actual_url:
-        url_line = (
-            f"  URL: {actual_url}  ← verify against THIS url using the appropriate skill. "
-            f"Do NOT guess other ports.\n"
-        )
+        url_line = ""
         if port and actual_port and int(actual_port) != int(port):
             url_line += (
                 f"  (note: requested port {port} was taken — the server bound "
-                f"{actual_port} instead)\n"
+                f"{actual_port} was reported instead)\n"
             )
     elif port and _pre_bound:
         url_line = (
@@ -2084,7 +2110,7 @@ def _tool_run_server_impl(
     else:
         url_line = ""
     text = (
-        f"Server started in background.\n"
+        f"Server process started in background.\n"
         f"{url_line}"
         f"  pid={proc.pid}\n"
         f"  $ {display_command}\n"
@@ -2102,24 +2128,21 @@ def _tool_run_server_impl(
     if gui_block:
         text = f"{text}\n\n{gui_block}"
 
-    # Structured evidence: the process survived the crash-grace → a real server
-    # started. verifier=True + actual_url makes this a server_started verdict the
-    # CriteriaTracker can confirm (a failed start above returned ok=False, no verifier).
+    returncode = proc.poll()
+    if returncode is not None:
+        tail = _read_log_tail(log_path)
+        return _with_events({
+            "ok": False,
+            "text": f"ERROR: server process exited before verification (code={returncode}).\n$ {display_command}\n{tail}",
+            "pid": proc.pid,
+            **_process_observation(handle, action="start", status="failed", exit_code=returncode),
+        }, handle)
+    verdict = _server_verdict(text, handle, "start")
     return _with_events({
-        "text": text,
-        "ok": True,
-        "verifier": True,
-        "action": "start",
-        "server_started": True,
+        **verdict,
         "pid": proc.pid,
         "port": actual_port,
-        "actual_port": actual_port,
-        "actual_url": actual_url,
-        "local_url": actual_url,
-        "evidence": (
-            f"dev server started via run_server: {actual_url or '(no url)'} "
-            f"(pid={proc.pid}, port={actual_port or '?'})"
-        ),
+        "local_url": verdict.get("actual_url"),
         **_process_observation(handle, action="start", status="running", exit_code=None),
     }, handle)
 
@@ -2134,6 +2157,7 @@ def tool_run_server(
     kind: str = "server",
     wait_seconds: float = 0,
     after_event: str | None = None,
+    expected_artifacts: list[str] | None = None,
 ) -> dict[str, Any]:
     """Public model-facing background process tool."""
     return _tool_run_server_impl(
@@ -2145,6 +2169,7 @@ def tool_run_server(
         kind=kind,
         wait_seconds=wait_seconds,
         after_event=after_event,
+        expected_artifacts=expected_artifacts,
     )
 
 

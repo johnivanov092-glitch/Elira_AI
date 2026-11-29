@@ -10,6 +10,7 @@ import type { AgentTurnData } from "./types";
 import { deriveArtifacts } from "./artifacts";
 import { getAutoSpeak, speak, stop as stopSpeech } from "./voice";
 import { isAcceptedAnswer } from "./answerLifecycle";
+import { taskCompletionStatus } from "./taskHistory";
 import { cn } from "../ui/cn";
 
 function splitAnswerIntro(text: string): [string, string] {
@@ -216,7 +217,7 @@ export const AgentTurnView = memo(function AgentTurnView({ turn, onResume, apiTr
       )}
 
       {!turn.running && turn.criteria && turn.criteria.length > 0 && (
-        <CriteriaPanel criteria={turn.criteria} status={turn.completionStatus} />
+        <CriteriaPanel criteria={turn.criteria} status={taskCompletionStatus(turn)} />
       )}
 
       {turn.error && (
@@ -242,14 +243,11 @@ export const AgentTurnView = memo(function AgentTurnView({ turn, onResume, apiTr
   );
 });
 
-/** Task-completion panel — per-criterion verification state (Ph7.4/7.5). Shown
- *  from the done event's `criteria`, coloured by verifier verdict. This is the
- *  consumer that makes `completion_status` honest: "solved" is green ONLY when a
- *  verifier confirmed each criterion — never on the model's word. */
+/** Task status and evidence from the same terminal outcome as the task list. */
 const COMPLETION_LABEL: Record<CompletionStatus, { text: string; cls: string } | undefined> = {
   confirmed: { text: "подтверждено", cls: "text-success" },
   partial: { text: "частично подтверждено", cls: "text-mut" },
-  unverified: { text: "не подтверждено verifier'ом", cls: "text-mut" },
+  unverified: { text: "не подтверждено", cls: "text-mut" },
   failed: { text: "проверка НЕ пройдена", cls: "text-danger" },
   none: undefined,
 };
@@ -277,15 +275,15 @@ function CriterionRow({ c, duplicate }: { c: CriterionState; duplicate?: boolean
       <span className="min-w-0">
         <span className={cn(c.status === "failed" && "text-danger", c.status === "skipped" && "text-mut")}>{c.text}</span>
         {c.status === "skipped" && <span className="ml-1 text-[10.5px] text-mut">— n/a (условный)</span>}
-        {/* R4: the criterion was closed by the runtime's own verifier call. */}
+        {/* Retained for saved turns with a runtime check. */}
         {c.auto_verified && (
-          <span className="ml-1 text-[10.5px] text-mut" title="Критерий закрыт вызовом runtime (auto-verifier pass)">
+          <span className="ml-1 text-[10.5px] text-mut" title="Проверку выполнила Элира автоматически">
             ⚙ runtime
           </span>
         )}
         {/* Same evidence shared across criteria (e.g. one rendered-DOM verdict covering
             several dom_contains checks) is shown once — later rows just point back. */}
-        {evidence && duplicate && <span className="ml-1 text-[10.5px] text-mut">— то же evidence, см. выше</span>}
+        {evidence && duplicate && <span className="ml-1 text-[10.5px] text-mut">— те же данные, см. выше</span>}
         {evidence && !duplicate && (
           <>
             <button
@@ -293,7 +291,7 @@ function CriterionRow({ c, duplicate }: { c: CriterionState; duplicate?: boolean
               onClick={() => setShowEvidence((v) => !v)}
               className="ml-1 shrink-0 text-[10.5px] text-mut underline decoration-dotted underline-offset-2 hover:text-tx"
             >
-              {showEvidence ? "скрыть evidence" : "показать evidence"}
+              {showEvidence ? "скрыть результат проверки" : "показать результат проверки"}
             </button>
             {showEvidence && <span className="mt-0.5 block break-words text-[11px] text-mut">{shown}</span>}
           </>

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Blocks, Brain, Check, ChevronDown, Code, FileText, Image as ImageIcon, Library, Loader2, Plus, Send, Shield, ShieldAlert, ShieldCheck, Square, X } from "lucide-react";
+import { Blocks, Brain, Check, ChevronDown, Code, FileText, Image as ImageIcon, Library, Loader2, Plus, RotateCw, Send, Shield, ShieldAlert, ShieldCheck, Square, X } from "lucide-react";
 import type { CodeAgentMode, ContextUsage, PermissionMode, ReasoningEffort } from "../api/codeAgent";
 import { importResourceToLibrary } from "../api/library";
 import { uploadResource, type ResourceAttachment } from "../api/resources";
@@ -9,6 +9,11 @@ import { cn } from "../ui/cn";
 import type { RunControlState } from "./types";
 
 type Mode = CodeAgentMode; // "code" | "search" — UI mode maps 1:1 to the agent mode.
+
+type DraftAttachment =
+  | { id: number; status: "uploading"; file: File }
+  | { id: number; status: "error"; file: File; error: string }
+  | { id: number; status: "ready"; resource: ResourceAttachment };
 
 // Persisted approval-policy choice (localStorage, like theme.ts / voice.ts) so the
 // chip survives a new chat and app restart instead of resetting to "ask" each mount.
@@ -93,19 +98,17 @@ export function Composer({
       /* quota / private mode — non-fatal */
     }
   }, [thinkingKey, reasoningEffort]);
-  // Attached resources: the file is UPLOADED (registered) on pick — NOT processed.
-  // Its content is read later, on demand, by the agent's resource_process tool.
-  // Kept across both modes; cleared after each send.
-  const [attachments, setAttachments] = useState<ResourceAttachment[]>([]);
-  const [attaching, setAttaching] = useState(false);
-  // Names of files whose UPLOAD is in flight. Drives a transient "загрузка…" chip
-  // per file — this is upload, not processing/transcription; cleared as each
-  // upload resolves.
-  const [uploading, setUploading] = useState<string[]>([]);
-  // Deferred send (Variant Б): if the user hits send while files are still
-  // uploading, remember the intent and fire it automatically once `uploading`
-  // drains — so the message goes out WITH the attachments instead of silently
-  // dropping the not-yet-ready ones.
+  // Keep the original File only while registering it or offering an explicit retry.
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  const nextAttachmentId = useRef(0);
+  const uploadsInFlight = useRef(new Set<number>());
+  const uploading = attachments.filter((entry) => entry.status === "uploading");
+  const failed = attachments.filter((entry) => entry.status === "error");
+  const attaching = uploading.length > 0;
+  const attachmentError = failed.length
+    ? `Не удалось загрузить ${failed.map(({ file, error }) => `«${file.name}» (${error})`).join(", ")}. Повтори загрузку или убери вложение.`
+    : null;
+  // Defer an explicit send while uploads are pending. A failed upload cancels it.
   const [pendingSend, setPendingSend] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -165,27 +168,25 @@ export function Composer({
     const text = value.trim();
     if (!text || submittingRef.current || stopPending || (running && !allowSteering)) return;
     setSendError(null);
-    if (running && !privateHelpnet && (attachments.length > 0 || uploading.length > 0)) {
+    if (running && !privateHelpnet && attachments.length > 0) {
       setSendError("Во время работы можно отправить текстовое уточнение. Вложения доступны для следующей задачи.");
       return;
     }
-    // Variant Б: files still uploading/transcribing — defer this send. The
-    // effect below re-fires submit() once `uploading` drains, by which point the
-    // finished files are in `attachments`, so nothing is silently dropped.
-    if (!privateHelpnet && uploading.length > 0) {
+    if (!privateHelpnet && failed.length > 0) return;
+    if (!privateHelpnet && attaching) {
       setPendingSend(true);
       return;
     }
-    // Only successfully-uploaded resources ride along; failed chips are dropped.
     const ready = attachments.filter((a) => a.status === "ready");
-    const staged = !privateHelpnet && ready.length ? ready : undefined;
+    const staged = !privateHelpnet && ready.length ? ready.map(({ resource }) => resource) : undefined;
+    const sentIds = new Set(ready.map(({ id }) => id));
     submittingRef.current = true;
     setSubmitting(true);
     void onSend(text, mode, staged, permissionMode, reasoningEffort)
       .then((started) => {
         if (!started) return;
         onChange("");
-        setAttachments([]);
+        setAttachments((prev) => prev.filter(({ id }) => !sentIds.has(id)));
       })
       .catch((error) => setSendError(error instanceof Error ? error.message : "Сообщение не отправлено. Текст сохранён."))
       .finally(() => {
@@ -197,13 +198,12 @@ export function Composer({
   // Keep a ref to the latest submit() so the deferred-send effect always calls
   // the current closure (with the finished attachments), not a stale one.
   useEffect(() => { submitRef.current = submit; });
-  // Fire a deferred send once every upload has finished (Variant Б).
   useEffect(() => {
-    if (pendingSend && uploading.length === 0) {
+    if (pendingSend && !attaching) {
       setPendingSend(false);
-      submitRef.current();
+      if (failed.length === 0) submitRef.current();
     }
-  }, [pendingSend, uploading]);
+  }, [pendingSend, attaching, failed.length]);
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -214,58 +214,54 @@ export function Composer({
 
   async function onPickFiles(files: FileList | File[] | null) {
     if (privateHelpnet || !files || files.length === 0) return;
-    const picked = Array.from(files);
-    // Show a transient "загрузка…" chip per file while its UPLOAD is in flight
-    // (registration only — no processing). The raw File is used solely here and
-    // is never kept after the upload resolves.
-    setUploading(picked.map((f) => f.name));
-    setAttaching(true);
+    const picked = Array.from(files, (file) => ({ id: nextAttachmentId.current++, status: "uploading" as const, file }));
+    if (fileRef.current) fileRef.current.value = "";
+    setAttachments((prev) => [...prev, ...picked]);
+    for (const entry of picked) await uploadAttachment(entry);
+  }
+
+  async function uploadAttachment({ id, file }: { id: number; file: File }) {
+    uploadsInFlight.current.add(id);
     try {
-      for (const file of picked) {
-        try {
-          const ref = await uploadResource(file, sessionId);
-          setAttachments((prev) => [...prev, { ...ref, status: "ready" }]);
-        } catch (err) {
-          const reason = err instanceof Error && err.message
-            ? err.message
-            : "Не удалось загрузить файл";
-          setAttachments((prev) => [...prev, {
-            resource_id: "", name: file.name,
-            kind: "other", content_type: file.type || "application/octet-stream",
-            size: file.size, status: "error", error: reason,
-          }]);
-        } finally {
-          // Remove the first matching name so this file's spinner disappears as
-          // soon as its upload finishes, even mid-batch.
-          setUploading((prev) => {
-            const idx = prev.indexOf(file.name);
-            return idx === -1 ? prev : [...prev.slice(0, idx), ...prev.slice(idx + 1)];
-          });
-        }
-      }
+      const ref = await uploadResource(file, sessionId);
+      setAttachments((prev) => prev.map((a) => a.id === id
+        ? { id, status: "ready", resource: { ...ref, status: "ready" } }
+        : a));
+    } catch (error) {
+      const reason = error instanceof Error && error.message ? error.message : "Не удалось загрузить файл";
+      setAttachments((prev) => prev.map((a) => a.id === id ? { id, status: "error", file, error: reason } : a));
+      setPendingSend(false);
     } finally {
-      setAttaching(false);
-      setUploading([]);
-      if (fileRef.current) fileRef.current.value = "";
+      uploadsInFlight.current.delete(id);
     }
+  }
+
+  function retryAttachment(entry: Extract<DraftAttachment, { status: "error" }>) {
+    if (uploadsInFlight.current.has(entry.id)) return;
+    setAttachments((prev) => prev.map((a) => a.id === entry.id
+      ? { id: entry.id, file: entry.file, status: "uploading" }
+      : a));
+    void uploadAttachment(entry);
   }
 
   async function saveToLibrary(resourceId: string) {
     setAttachments((prev) => prev.map((item) => (
-      item.resource_id === resourceId
-        ? { ...item, libraryStatus: "saving", libraryError: undefined }
+      item.status === "ready" && item.resource.resource_id === resourceId
+        ? { ...item, resource: { ...item.resource, libraryStatus: "saving", libraryError: undefined } }
         : item
     )));
     try {
       await importResourceToLibrary(resourceId, { useInContext: true });
       setAttachments((prev) => prev.map((item) => (
-        item.resource_id === resourceId ? { ...item, libraryStatus: "saved" } : item
+        item.status === "ready" && item.resource.resource_id === resourceId
+          ? { ...item, resource: { ...item.resource, libraryStatus: "saved" } }
+          : item
       )));
     } catch (error) {
       const message = error instanceof Error ? error.message : "Не удалось сохранить в Library";
       setAttachments((prev) => prev.map((item) => (
-        item.resource_id === resourceId
-          ? { ...item, libraryStatus: "error", libraryError: message }
+        item.status === "ready" && item.resource.resource_id === resourceId
+          ? { ...item, resource: { ...item.resource, libraryStatus: "error", libraryError: message } }
           : item
       )));
     }
@@ -295,60 +291,76 @@ export function Composer({
             : <PermissionModeChip mode={permissionMode} onChange={setPermissionMode} />}
           {usage && <ContextGauge usage={usage} tone={contextTone} />}
         </div>
-        {!privateHelpnet && (attachments.length > 0 || uploading.length > 0) && (
+        {!privateHelpnet && attachments.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-1.5">
-            {attachments.map((a, i) => (
-              <span
-                key={a.resource_id || `err-${a.name}-${i}`}
-                title={a.status === "error"
-                  ? (a.error || "Ошибка загрузки")
-                  : a.libraryStatus === "error"
-                    ? (a.libraryError || "Ошибка Library")
-                    : `${a.kind} · ${a.size.toLocaleString()} байт`}
-                className={cn(
-                  "flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px]",
-                  a.status === "error" ? "border-red-500/50 text-red-400" : "border-line text-t2",
-                )}
-              >
-                {a.kind === "image" ? <ImageIcon size={12} className="shrink-0" /> : <FileText size={12} className="shrink-0" />}
-                <span className="max-w-[160px] truncate">{a.name}</span>
-                {a.status === "ready" && (
+            {attachments.filter((entry) => entry.status !== "uploading").map((entry) => {
+              const resource = entry.status === "ready" ? entry.resource : null;
+              const name = entry.status === "error" ? entry.file.name : entry.resource.name;
+              const title = entry.status === "error"
+                ? entry.error
+                : entry.resource.libraryStatus === "error"
+                  ? (entry.resource.libraryError || "Ошибка Library")
+                  : `${entry.resource.kind} · ${entry.resource.size.toLocaleString()} байт`;
+              return (
+                <span
+                  key={entry.id}
+                  title={title}
+                  className={cn(
+                    "flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px]",
+                    entry.status === "error" ? "border-red-500/50 text-red-400" : "border-line text-t2",
+                  )}
+                >
+                  {resource?.kind === "image" ? <ImageIcon size={12} className="shrink-0" /> : <FileText size={12} className="shrink-0" />}
+                  <span className="max-w-[160px] truncate">{name}</span>
+                  {resource && (
+                    <button
+                      type="button"
+                      onClick={() => { void saveToLibrary(resource.resource_id); }}
+                      disabled={resource.libraryStatus === "saving" || resource.libraryStatus === "saved"}
+                      aria-label={resource.libraryStatus === "saved" ? "Сохранено в Library" : "Сохранить в Library"}
+                      title={resource.libraryStatus === "saved" ? "Сохранено в Library и добавлено в контекст" : "Сохранить в Library"}
+                      className={cn(
+                        "shrink-0 transition-colors hover:text-tx disabled:cursor-default",
+                        resource.libraryStatus === "saved" ? "text-ac" : resource.libraryStatus === "error" ? "text-red-400" : "text-mut",
+                      )}
+                    >
+                      {resource.libraryStatus === "saving"
+                        ? <Loader2 size={12} className="animate-spin" />
+                        : resource.libraryStatus === "saved"
+                          ? <Check size={12} />
+                          : <Library size={12} />}
+                    </button>
+                  )}
+                  {entry.status === "error" && (
+                    <button
+                      type="button"
+                      onClick={() => retryAttachment(entry)}
+                      aria-label={`Повторить загрузку ${name}`}
+                      title="Повторить загрузку"
+                      className="shrink-0 text-mut transition-colors hover:text-tx"
+                    >
+                      <RotateCw size={12} />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => { void saveToLibrary(a.resource_id); }}
-                    disabled={a.libraryStatus === "saving" || a.libraryStatus === "saved"}
-                    aria-label={a.libraryStatus === "saved" ? "Сохранено в Library" : "Сохранить в Library"}
-                    title={a.libraryStatus === "saved" ? "Сохранено в Library и добавлено в контекст" : "Сохранить в Library"}
-                    className={cn(
-                      "shrink-0 transition-colors hover:text-tx disabled:cursor-default",
-                      a.libraryStatus === "saved" ? "text-ac" : a.libraryStatus === "error" ? "text-red-400" : "text-mut",
-                    )}
+                    onClick={() => setAttachments((prev) => prev.filter(({ id }) => id !== entry.id))}
+                    aria-label="Убрать вложение"
+                    className="shrink-0 text-mut transition-colors hover:text-tx"
                   >
-                    {a.libraryStatus === "saving"
-                      ? <Loader2 size={12} className="animate-spin" />
-                      : a.libraryStatus === "saved"
-                        ? <Check size={12} />
-                        : <Library size={12} />}
+                    <X size={12} />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
-                  aria-label="Убрать вложение"
-                  className="shrink-0 text-mut transition-colors hover:text-tx"
-                >
-                  <X size={12} />
-                </button>
-              </span>
-            ))}
-            {uploading.map((name, i) => (
+                </span>
+              );
+            })}
+            {uploading.map(({ id, file }) => (
               <span
-                key={`uploading-${name}-${i}`}
+                key={id}
                 title="Файл загружается…"
                 className="flex items-center gap-1.5 rounded-full border border-line px-2 py-1 text-[11px] text-t2"
               >
                 <Loader2 size={12} className="shrink-0 animate-spin" />
-                <span className="max-w-[160px] truncate">{name}</span>
+                <span className="max-w-[160px] truncate">{file.name}</span>
                 <span className="text-mut">загрузка…</span>
               </span>
             ))}
@@ -412,7 +424,7 @@ export function Composer({
               {pendingSend || submitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
             </button>
         </div>
-        {sendError && <p role="alert" className="mt-2 text-[11px] text-danger">{sendError}</p>}
+        {(attachmentError || sendError) && <p role="alert" className="mt-2 text-[11px] text-danger">{attachmentError || sendError}</p>}
         {runControlState === "stopping" && <p role="status" className="mt-2 text-[11px] text-mut">Подтверждаю остановку и очистку ресурсов.</p>}
         {runControlState === "stopped" && <p role="status" className="mt-2 text-[11px] text-mut">Остановка подтверждена.</p>}
         {runControlState === "cancel_failed" && <p role="alert" className="mt-2 text-[11px] text-danger">Остановка не подтверждена: {cancelError || "нет подтверждения сервера"}. Повтори Stop. Новый запуск пока недоступен.</p>}

@@ -97,6 +97,20 @@ def test_csv_filter_and_sum_are_exact(tmp_path):
     assert {row["status"]: row["sum(amount)"] for row in grouped["results"]} == {"paid": "19300.5", "pending": "8200"}
 
 
+def test_csv_multiple_aggregates_use_each_numeric_cell_once(tmp_path):
+    path = _orders(tmp_path, "status,amount\npaid,12\npaid,25\npaid,n/a\npending,9\n")
+    aggregates = [{"fn": fn, "column": "amount"} for fn in ("sum", "avg", "min", "max", "count_distinct")]
+    result = aggregate_csv(path, group_by=["status"], aggregates=aggregates)
+    assert result["results"] == [
+        {"status": "paid", "sum(amount)": "37", "avg(amount)": "18.5", "min(amount)": "12",
+         "max(amount)": "25", "count_distinct(amount)": 3},
+        {"status": "pending", "sum(amount)": "9", "avg(amount)": "9", "min(amount)": "9",
+         "max(amount)": "9", "count_distinct(amount)": 1},
+    ]
+    assert result["skipped_non_numeric"] == {"amount": 1}
+    assert result["aggregates"] == aggregates and result["groups_total"] == result["groups_returned"] == 2
+
+
 def test_csv_rejects_unknown_columns(tmp_path):
     path = _orders(tmp_path, "status,amount\npaid,1\n")
     with pytest.raises(TableError, match="нет столбца"):

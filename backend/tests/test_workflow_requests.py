@@ -538,6 +538,58 @@ class WorkflowRequestApiTest(unittest.TestCase):
         self.assertEqual(run.json()["status"], "completed")
         self.assertEqual(seen["permission_mode"], "bypass")
 
+    def test_workflow_reports_missing_required_prior_output_and_preserves_empty_value(self) -> None:
+        workflow_id = "test.workflow.required-prior-output"
+        created = self.client.post(
+            "/api/agent-os/workflows",
+            json={
+                "id": workflow_id,
+                "name": "Required prior output",
+                "graph": {
+                    "entry_step": "produce",
+                    "steps": [
+                        {"id": "produce", "type": "tool", "tool_name": "search_memory",
+                         "save_as": "first", "next": "consume"},
+                        {"id": "consume", "type": "agent", "agent_id": "builtin-universal",
+                         "input_map": {"items": "$.steps.first.output.items", "extra": "$.steps.first.output.extra"},
+                         "config": {"prompt_template": "Items: {items}", "required_inputs": ["items"]}},
+                    ],
+                },
+            },
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        with (
+            patch("app.application.tool_registry.service.run_tool", return_value={"ok": True}),
+            patch("app.application.chat.runtime.run_agent") as run_agent,
+        ):
+            response = self.client.post("/api/agent-os/workflow-runs", json={"workflow_id": workflow_id})
+            run_agent.assert_not_called()
+        self.assertEqual(response.status_code, 200, response.text)
+        run = response.json()
+        self.assertEqual(run["status"], "failed")
+        step = run["step_results"]["consume"]
+        self.assertEqual(step["status"], "blocked")
+        self.assertEqual(step["error_code"], "missing_required_inputs")
+        self.assertEqual(step["missing_inputs"], {"items": "$.steps.first.output.items"})
+        self.assertEqual(step["input_provenance"]["workflow_run_id"], run["run_id"])
+
+        with (
+            patch("app.application.tool_registry.service.run_tool", return_value={"ok": True, "items": []}),
+            patch("app.application.chat.runtime.run_agent", return_value={"ok": True, "answer": "Empty."}) as run_agent,
+        ):
+            response = self.client.post("/api/agent-os/workflow-runs", json={"workflow_id": workflow_id})
+            run_agent.assert_called_once()
+            prompt = run_agent.call_args.kwargs["user_input"]
+        self.assertEqual(response.status_code, 200, response.text)
+        run = response.json()
+        self.assertEqual(run["status"], "completed")
+        self.assertIn("Items: []", prompt)
+        self.assertIn("WORKFLOW INPUT SOURCES", prompt)
+        inputs = run["step_results"]["consume"]["input_provenance"]["inputs"]
+        self.assertEqual(inputs["items"], {"reference": "$.steps.first.output.items",
+                                           "status": "available", "source_ok": True})
+        self.assertEqual(inputs["extra"]["status"], "missing")
+
     def test_tool_request_resolution_is_merged_into_the_retried_step(self) -> None:
         created = self.client.post(
             "/api/agent-os/workflows",

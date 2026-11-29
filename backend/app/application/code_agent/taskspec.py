@@ -44,7 +44,8 @@ def task_requirements(spec: TaskSpec | None) -> list[dict]:
         return []
     return [{"id": spec.criterion_contracts.get(text, {}).get("requirement_id") or requirement_id(text),
              "text": text, "mandatory": not _is_conditional(text),
-             "lifecycle": spec.criterion_contracts.get(text, {}).get("lifecycle") or _criterion_lifecycle(text)}
+             "lifecycle": spec.criterion_contracts.get(text, {}).get("lifecycle") or _criterion_lifecycle(text),
+             **_criterion_proof(text, spec.criterion_contracts.get(text))}
             for text in spec.success_criteria]
 
 
@@ -74,7 +75,8 @@ def merge_task_spec(spec: TaskSpec | None, text: str, project_root=None) -> Task
         updated = replacements.get(identity, old)
         if updated != old:
             metadata = {"requirement_id": identity,
-                        "host": _criterion_host(updated) or str(metadata.get("host") or "")}
+                        "host": _criterion_host(updated) or str(metadata.get("host") or ""),
+                        **_criterion_proof(updated)}
         criteria.append(updated)
         metadata["requirement_id"] = identity
         contracts[updated] = metadata
@@ -313,7 +315,7 @@ def derive_task_spec(task_text: str | None, project_root=None) -> TaskSpec | Non
             if line.casefold().startswith("работа считается завершённой только если"):
                 details.append(line)
                 continue
-            if criteria_items_seen and not _looks_like_criterion(line):
+            if criteria_items_seen and not (_looks_like_criterion(line) or _explicit_proof_line(line)):
                 section = "details"
         _route(section, line, goal_lines, criteria, constraints, stop, details)
 
@@ -358,12 +360,11 @@ def derive_task_spec(task_text: str | None, project_root=None) -> TaskSpec | Non
     criteria = [part for c in criteria for part in _split_multi_target(c)]
 
     read_targets = _dedupe(_SALIENT_RE_FILE.findall(goal))
-    contracts = {
-        criterion: {"target": read_targets[0]}
-        for criterion in criteria
-        if _criterion_intent(criterion) == "file_read" and not _read_criterion_target(criterion)
-        and len(read_targets) == 1
-    }
+    contracts = {criterion: _criterion_proof(criterion) for criterion in criteria}
+    for criterion, contract in contracts.items():
+        if (contract["proof_kind"] == "file_read" and not _read_criterion_target(criterion)
+                and len(read_targets) == 1):
+            contract["target"] = read_targets[0]
     return TaskSpec(
         goal=goal,
         constraints=_dedupe(constraints),
@@ -437,8 +438,60 @@ def taskspec_context(spec: TaskSpec) -> str:
         parts.append("Что реализовать (описание/поведение — это НЕ критерии готовности):")
         parts.extend(f"- {d}" for d in spec.details[:12])
     if spec.success_criteria:
-        parts.append("Критерии готовности (докажи verifier'ом, НЕ словами):")
-        parts.extend(f"- [{r['id']}] {r['text']}" for r in task_requirements(spec))
+        parts.append("Критерии готовности (подтверди результатом проверки):")
+        requirements = task_requirements(spec)
+        for row in requirements:
+            parts.append(f"- [{row['id']}] {row['text']}")
+            if row.get("proof_source"):
+                parts.append(f"  Регрессия — через run_bash тот же pytest-тест падает до изменения {row['proof_source']} "
+                             "и проходит после. Файл теста должен совпадать по SHA-256.")
+            if row["proof_kind"] == "gui_action":
+                action = row["proof_action"] or "кнопка из сценария"
+                expected = "явно заданный видимый результат"
+                if row["proof_result_kind"] == "canvas":
+                    expected = "видимое изменение Canvas"
+                elif row["proof_result"]:
+                    expected = f"видимый текст «{row['proof_result']}»"
+                parts.append(f"  Подтверждение GUI — «{action}» → {expected}.")
+            if row["proof_kind"] == "sqlite_rollback_retry":
+                operation = row.get("proof_operation") or "операция записи"
+                table = row.get("proof_table") or "таблица из сценария"
+                parts.append(f"  Подтверждение SQLite — сбой {operation} в «{table}», откат, "
+                             "успешный повтор и отсутствие второго списания.")
+            if row["proof_kind"] == "exe_smoke":
+                parts.append(f"  Подтверждение EXE — сборка {row['proof_binary']}, нажатие "
+                             f"«{row['proof_action']}» и видимый текст «{row['proof_result']}» "
+                             "в запущенном файле с тем же SHA-256.")
+        parts.append("Поведенческие проверки можно выполнить обычным pytest. Запусти указанный в критерии тест. "
+                     "Для критерия req-<хеш> назови функцию теста test_elira_requirement_<хеш> "
+                     "или собери тесты одного критерия в файле test_elira_requirement_<хеш>.py.")
+        if any(row["proof_kind"] == "gui_action" for row in requirements):
+            parts.append(
+                "При запуске pytest через Элиру передай реальные Tk-виджеты в фикстуру "
+                "elira_gui(button, canvas) или elira_gui(button, label, expected=текст). "
+                "Фикстура нажимает кнопку и фиксирует новое видимое состояние. "
+                "Для явного контракта подходит GUI `кнопка` → canvas или GUI `кнопка` → `текст`."
+            )
+        if any(row["proof_kind"] == "sqlite_rollback_retry" for row in requirements):
+            parts.append(
+                "При запуске pytest через Элиру используй elira_sqlite_atomic(connection, action, "
+                "table=таблица, operation='INSERT', snapshot=упорядоченный_SELECT, expected=строки_после_повтора). "
+                "Передай реальный повторяемый callback и SQLite-файл внутри tmp_path."
+            )
+        if any(row["proof_kind"] == "exe_smoke" for row in requirements):
+            parts.append(
+                "Для EXE после сборки run_server(kind='job', expected_artifacts=[путь]) дождись "
+                "квитанции завершения. Затем запусти связанный pytest с elira_exe(executable, action, visible), "
+                "он запускает изолированную копию, выполняет действие и наблюдает текст в окне. "
+                "Для тестовой базы передай prepare(directory), который создаёт данные только в копии. "
+                "Для элементов без доступного имени можно передать click=(x, y) и setup_clicks "
+                "в координатах клиентской области проверяемого окна. Если GUI (например, Tk) "
+                "игнорирует фоновые клики, укажи foreground=True с этими координатами. "
+                "Это кратко выводит тестовую копию на передний план и требует свободного рабочего стола Windows."
+            )
+        if any(row.get("proof_source") for row in requirements) or _REPAIR_GOAL.search(spec.goal):
+            parts.append("Для отличия исправления от случайного зелёного теста сначала воспроизведи "
+                         "дефект узким pytest. Явная форма критерия: Регрессия `файл реализации`: условие.")
     if spec.verifiers:
         parts.append("Чем проверять: " + "; ".join(spec.verifiers[:8]))
     if spec.constraints:
@@ -635,6 +688,94 @@ _INTERACTION_CUES = ("нажат", "нажми", "клик", "click", "ввод"
 # tokens before (the input value, the button) are the action, not a DOM assertion.
 _RESULT_MARKERS = ("содержит", "contains", "показать", "показыва", "появ", "appears",
                    "выводит", "отобража", "результат", "→", "->", "then ", "затем ")
+_GUI_PROOF = re.compile(
+    r"\s*GUI\s*:?\s*`([^`\r\n]{1,256})`\s*(?:→|->)\s*(?:`([^`\r\n]{1,256})`|(canvas))\s*",
+    re.IGNORECASE,
+)
+_SQLITE_PROOF = re.compile(
+    r"\s*SQLite\s+(?:(INSERT|UPDATE|DELETE)\s+)?`([A-Za-z_][A-Za-z0-9_]{0,127})`"
+    r"\s*(?:→|->)\s*rollback/retry\s*", re.IGNORECASE,
+)
+_EXE_PROOF = re.compile(
+    r"\s*EXE\s+`([^`\r\n]{1,384}\.exe)`\s*(?:→|->)\s*GUI\s+"
+    r"`([^`\r\n]{1,256})`\s*(?:→|->)\s*`([^`\r\n]{1,256})`\s*",
+    re.IGNORECASE,
+)
+_REGRESSION_PROOF = re.compile(
+    r"\s*(?:Регрессия|Regression)\s+`([^`\r\n]{1,384})`\s*:\s*(\S.*)", re.IGNORECASE,
+)
+_REPAIR_GOAL = re.compile(r"\b(?:исправ\w*|почин\w*|repair|fix)\b", re.IGNORECASE)
+_TK_CANVAS_RESULT = re.compile(r"\b(?:canvas|видим\w*\s+схем\w*|visible\s+diagram)\b", re.IGNORECASE)
+_TK_UI = re.compile(r"\b(?:tkinter|tk|gui|настольн\w*\s+окн\w*)\b", re.IGNORECASE)
+_GUI_BUTTON = re.compile(r"\b(?:кнопк\w*|button)\b", re.IGNORECASE)
+_GUI_NEGATIVE_RESULT = re.compile(
+    r"\b(?:не\s+(?:появ\w*|показ\w*|показыва\w*|отобража\w*)"
+    r"|does\s+not\s+(?:appear|show|display))\b", re.IGNORECASE,
+)
+PROOF_FIELDS = ("proof_kind", "proof_action", "proof_result_kind", "proof_result",
+                "proof_table", "proof_operation", "proof_binary", "proof_source")
+_NATIVE_PROOFS = {"gui_action", "sqlite_rollback_retry", "exe_smoke"}
+_PYTEST_NODEID = re.compile(r"\bpytest\s+`([^`\r\n]+\.py::[^`\r\n]+)`", re.IGNORECASE)
+
+
+def _explicit_proof_line(text: str) -> bool:
+    return any(pattern.fullmatch(text) for pattern in (_GUI_PROOF, _SQLITE_PROOF, _EXE_PROOF, _REGRESSION_PROOF))
+
+
+def requires_native_proof(item: dict) -> bool:
+    kind, source = item.get("proof_kind"), item.get("proof_source")
+    return (isinstance(kind, str) and kind in _NATIVE_PROOFS) or (isinstance(source, str) and bool(source))
+
+
+def _criterion_proof(text: str, metadata: dict | None = None) -> dict[str, str]:
+    """Keep the required evidence with the criterion, including restored specs."""
+    if metadata and requires_native_proof(metadata):
+        return {key: metadata[key] for key in PROOF_FIELDS if isinstance(metadata.get(key), str)}
+    regression = _REGRESSION_PROOF.fullmatch(text)
+    if regression:
+        source, criterion = regression.groups()
+        return {**_criterion_check(criterion), "proof_source": source.strip() or source}
+    return _criterion_check(text)
+
+
+def _criterion_check(text: str) -> dict[str, str]:
+    executable = _EXE_PROOF.fullmatch(text)
+    if executable:
+        path, action, visible = (value.strip() for value in executable.groups())
+        return {"proof_kind": "exe_smoke", "proof_binary": path,
+                "proof_action": action, "proof_result": visible}
+    atomic = _SQLITE_PROOF.fullmatch(text)
+    if atomic:
+        operation, table = atomic.groups()
+        return {"proof_kind": "sqlite_rollback_retry", "proof_table": table,
+                "proof_operation": (operation or "INSERT").upper()}
+    prose = _QUOTED_RE.sub(" ", text)
+    lower = prose.casefold()
+    if ("sqlite" in lower and _has(lower, ("откат", "rollback"))
+            and _has(lower, ("повтор", "retry")) and _has(lower, ("сбой", "ошибк", "fault", "failure"))):
+        return {"proof_kind": "sqlite_rollback_retry"}
+    explicit = _GUI_PROOF.fullmatch(text)
+    if explicit:
+        action, visible, canvas = explicit.groups()
+        return {"proof_kind": "gui_action", "proof_action": action.strip(),
+                "proof_result_kind": "canvas" if canvas else "text",
+                "proof_result": ("canvas" if canvas else visible.strip()) if action.strip() else ""}
+    intent = _criterion_intent(text)
+    canvas = bool(_TK_CANVAS_RESULT.search(prose))
+    interactive = _is_interaction(prose)
+    quoted = [match.group(1).strip() for match in _QUOTED_RE.finditer(text)]
+    named_button_result = (len(quoted) >= 2 and _GUI_BUTTON.search(prose)
+                           and _has(lower, _RESULT_MARKERS) and not _has(lower, _BROWSER_CTX))
+    if (intent not in {"file_read", "file_exists", "file_not_exists", "content_contains",
+                       "content_not_contains", "command_check", "command_output"}
+            and (canvas or (interactive and (_TK_UI.search(prose) or named_button_result)))):
+        action = quoted[0] if interactive and quoted else ""
+        visible = (quoted[-1] if interactive and len(quoted) >= 2 and not canvas
+                   and not _GUI_NEGATIVE_RESULT.search(prose) else "")
+        return {"proof_kind": "gui_action", "proof_action": action,
+                "proof_result_kind": "canvas" if canvas else "text",
+                "proof_result": "canvas" if canvas else visible}
+    return {"proof_kind": "pytest" if intent == "generic" or _PYTEST_NODEID.search(text) else intent}
 
 
 def _quoted_tokens(text: str) -> set[str]:
@@ -1581,6 +1722,7 @@ def _criterion_item(text: str, contract: dict | None = None) -> dict:
     metadata = contract or {}
     ports = _SALIENT_RE_NUM.findall(text or "")
     cmd = command_spec(text)
+    pytest_check = _PYTEST_NODEID.search(text)
     return {
         "text": text, "text_low": low, "status": "unconfirmed", "verifier": None, "evidence": None,
         "intent": _criterion_intent(text), "files": _path_tokens_from_text(text), "port": ports[0] if ports else "",
@@ -1598,7 +1740,9 @@ def _criterion_item(text: str, contract: dict | None = None) -> dict:
             _read_criterion_target(text) if _criterion_intent(text) == "file_read" else _criterion_target(text)),
         "condition": str(metadata.get("condition") or "") or _criterion_intent(text),
         "pattern": _criterion_pattern(text),
+        "pytest_nodeid": pytest_check.group(1) if pytest_check else "",
         "bound_host": "", "bound_target": "",
+        **_criterion_proof(text, metadata),
     }
 
 
@@ -1634,6 +1778,8 @@ class CriteriaTracker:
                     and (not row.get("requirement_id") or row["requirement_id"] == item["requirement_id"])
                     and all(row.get(key, item[key]) == item[key]
                             for key in ("lifecycle", "host", "target", "condition"))
+                    and (not requires_native_proof(item)
+                         or all(row.get(key) == item.get(key) for key in PROOF_FIELDS))
                 ),
                 None,
             )
@@ -1644,6 +1790,8 @@ class CriteriaTracker:
             if status not in {"confirmed", "failed", "skipped"}:
                 continue
             verifier = row.get("verifier")
+            if (item.get("pytest_nodeid") or requires_native_proof(item)) and verifier != "pytest":
+                continue
             evidence = row.get("evidence")
             item.update(
                 status=status,
@@ -1653,6 +1801,10 @@ class CriteriaTracker:
                 bound_host=str(row.get("bound_host") or ""),
                 bound_target=str(row.get("bound_target") or ""),
             )
+            if isinstance(row.get("artifact_proof"), dict):
+                item["artifact_proof"] = dict(row["artifact_proof"])
+            if isinstance(row.get("regression_source_sha256"), str):
+                item["regression_source_sha256"] = row["regression_source_sha256"]
 
     def record(self, *, tool_name: str, args: dict, ok: bool, evidence: str,
                meta: dict | None = None, auto: bool = False) -> bool:
@@ -1671,6 +1823,8 @@ class CriteriaTracker:
             return False
         transitioned = False
         for it in self.items:
+            if it.get("pytest_nodeid") or requires_native_proof(it):
+                continue  # Only the named test's native result can settle this requirement.
             outcome = _verdict_outcome(it, v, ok)
             if it.get("lifecycle") == "historical" and it["status"] == "confirmed":
                 continue
@@ -1699,16 +1853,20 @@ class CriteriaTracker:
         return transitioned
 
     def completion_status(self) -> str:
-        if not self.items:
+        return self.completion_status_for(self.items)
+
+    @staticmethod
+    def completion_status_for(items: list[dict]) -> str:
+        if not items:
             return "none"  # no criteria → task-completion axis is n/a
         # A conditional criterion that isn't confirmed is SKIPPED (n/a), never a blocker
         # — it can't fail the whole task ("если в проекте есть typecheck …").
-        blocking = [it for it in self.items if it["status"] != "confirmed" and not it.get("conditional")]
-        if any(it["status"] == "failed" and not it.get("conditional") for it in self.items):
+        blocking = [it for it in items if it["status"] != "confirmed" and not it.get("conditional")]
+        if any(it["status"] == "failed" for it in blocking):
             return "failed"
         if not blocking:
             return "confirmed"   # every MANDATORY criterion is confirmed
-        if any(it["status"] == "confirmed" for it in self.items):
+        if any(it["status"] == "confirmed" for it in items):
             return "partial"
         return "unverified"
 
@@ -1726,6 +1884,8 @@ class CriteriaTracker:
                 evidence=None,
                 auto_verified=False,
             )
+            item.pop("artifact_proof", None)
+            item.pop("regression_source_sha256", None)
             invalidated += 1
         return invalidated
 
@@ -1741,5 +1901,6 @@ class CriteriaTracker:
         return [{"text": it["text"], "status": it["status"], "verifier": it["verifier"],
                  "evidence": it["evidence"], "auto_verified": bool(it.get("auto_verified")),
                  **{key: it[key] for key in ("requirement_id", "lifecycle", "host", "target", "condition",
-                                           "bound_host", "bound_target", "conditional")}}
+                                           "bound_host", "bound_target", "conditional")},
+                 **{key: it[key] for key in (*PROOF_FIELDS, "artifact_proof", "regression_source_sha256") if key in it}}
                 for it in self.items]

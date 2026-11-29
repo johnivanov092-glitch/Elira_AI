@@ -236,7 +236,7 @@ export type SourceStatus = "none" | "matched" | "unresolved";
 
 export type CodeAgentStreamEvent =
   | { type: "run_started"; run_id: string }
-  | { type: "run_resumed"; run_id: string; from_step: number }
+  | { type: "run_resumed"; run_id: string; from_step: number; attempt?: number }
   | { type: "step_started"; step: number }
   | { type: "step_note"; step: number; note_id: string; text: string }
   | { type: "user_input_applied"; step: number; run_id: string; request_id: string; text: string }
@@ -336,6 +336,36 @@ export type CodeAgentStreamEvent =
     };
 
 export type CompletionStatus = "confirmed" | "partial" | "unverified" | "failed" | "none";
+export type CodeAgentRunResult =
+  | { status: "pending" | "interrupted" }
+  | {
+    status: "terminal";
+    final_response?: Extract<CodeAgentStreamEvent, { type: "final_response" }>;
+    done: Extract<CodeAgentStreamEvent, { type: "done" }>;
+  };
+
+export async function getCodeAgentRunResult(
+  runId: string, sessionId: string, attempt: number, helpnetDevice?: string, transport?: ApiTransport,
+): Promise<CodeAgentRunResult | null> {
+  const query = new URLSearchParams({ session_id: sessionId, attempt: String(attempt) });
+  if (helpnetDevice) query.set("helpnet_device", helpnetDevice);
+  try {
+    const result = await request<CodeAgentRunResult>(
+      `/api/code-agent/runs/${encodeURIComponent(runId)}/result?${query}`,
+      { timeoutMs: 2500 }, transport,
+    ) as CodeAgentRunResult;
+    if (result.status === "terminal"
+      && (result.done?.type !== "done" || result.done.run_id !== runId
+        || (result.final_response && result.final_response.type !== "final_response"))) {
+      throw new Error("Результат относится к другому прогону.");
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
 export type AnswerStatus = "complete" | "degraded" | "needs_input";
 
 export type CriterionState = {

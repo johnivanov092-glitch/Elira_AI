@@ -534,6 +534,13 @@ def _base_tool_schemas() -> list[dict[str, Any]]:
                                            "observed child exit, command completion, or after wait_seconds "
                                            "(up to 30 seconds).",
                         },
+                        "expected_artifacts": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "For start with kind='job': exact output file paths relative to the job's "
+                                           "working directory or absolute. The result reports stable file sizes and "
+                                           "SHA-256 before and after the command, independently of its exit code.",
+                        },
                     },
                     "required": [],
                 },

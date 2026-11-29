@@ -361,8 +361,9 @@ class ActionTransportTest(_TransportTestBase):
             return base(request)
 
         client = self._start(handler)
-        with self.assertRaisesRegex(McpError, "outcome.*unknown"):
+        with self.assertRaisesRegex(McpError, "outcome.*unknown") as raised:
             client.call_tool("echo", {"text": "action"})
+        self.assertTrue(raised.exception.outcome_unknown)
         self.assertEqual(len(calls), 1)
 
     def test_cross_origin_redirect_never_receives_credentials_or_body(self):
@@ -424,8 +425,9 @@ class ActionTransportTest(_TransportTestBase):
                     return base(request)
 
                 client = self._start(handler)
-                with self.assertRaises(McpError):
+                with self.assertRaises(McpError) as raised:
                     client.call_tool("echo", {})
+                self.assertTrue(raised.exception.outcome_unknown)
 
 
 # ── URL shape validation (real guard, no mocking) ────────────────

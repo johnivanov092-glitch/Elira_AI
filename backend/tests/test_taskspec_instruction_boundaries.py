@@ -7,7 +7,9 @@ import socket
 import pytest
 import requests
 
-from app.application.code_agent.taskspec import derive_task_spec
+from app.application.code_agent.taskspec import (
+    derive_task_spec, merge_task_spec, task_requirements, task_spec_from_report, taskspec_context, taskspec_report,
+)
 
 
 FILE_IO_TASK = (
@@ -43,6 +45,28 @@ def test_explicit_read_action_criterion_is_preserved():
     spec = derive_task_spec("Цель: Прочитай source.txt.\nКритерии готовности:\n- source.txt прочитан инструментом read_file")
     assert spec is not None
     assert spec.success_criteria == ["source.txt прочитан инструментом read_file"]
+
+
+def test_gui_expected_proof_is_exposed_and_restored_with_requirement():
+    explicit = "GUI `Разложить` → canvas"
+    inferred = "При нажатии кнопки «Сохранить» появляется надпись «Готово»."
+    previous_gap = "Импорт TIFF, добавление запаса, расчёт и видимая схема раскладки."
+    spec = derive_task_spec(f"Цель: исправить интерфейс.\nКритерии готовности:\n- {explicit}\n"
+                            f"- {inferred}\n- {previous_gap}\n- pytest должен пройти")
+    assert spec is not None
+    rows = task_requirements(spec)
+    assert [(row["proof_kind"], row.get("proof_action"), row.get("proof_result")) for row in rows] == [
+        ("gui_action", "Разложить", "canvas"), ("gui_action", "Сохранить", "Готово"),
+        ("gui_action", "", "canvas"), ("command_check", None, None),
+    ]
+    assert spec.criterion_contracts[explicit]["proof_result_kind"] == "canvas"
+    assert "elira_gui(button, canvas)" in taskspec_context(spec)
+    assert "«Сохранить» → видимый текст «Готово»" in taskspec_context(spec)
+    assert task_requirements(task_spec_from_report(taskspec_report(spec))) == rows
+
+    changed = merge_task_spec(spec, f"Замени критерий {rows[0]['id']}: GUI `Открыть` → `Загружено`")
+    first = task_requirements(changed)[0]
+    assert (first["id"], first["proof_action"], first["proof_result"]) == (rows[0]["id"], "Открыть", "Загружено")
 
 
 def test_named_workflow_after_criteria_stays_in_details():

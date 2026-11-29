@@ -18,6 +18,8 @@ from app.application.agent_kernel.executor import workflow_approval_matches
 
 STEP_SUCCESS = "on_success"
 STEP_FAILURE = "on_failure"
+_MISSING = object()
+_STEP_REFERENCE_PREFIX = "$.steps."
 
 
 def _resolve_path(data: Any, path: str) -> Any:
@@ -25,10 +27,9 @@ def _resolve_path(data: Any, path: str) -> Any:
     for part in path.split("."):
         if not part:
             continue
-        if isinstance(current, dict):
-            current = current.get(part)
-        else:
-            return None
+        if not isinstance(current, dict) or part not in current:
+            return _MISSING
+        current = current[part]
     return current
 
 
@@ -50,8 +51,8 @@ def _resolve_input_expression(
         return _resolve_path(context, expression[len("$.context."):])
     if expression == "$.context":
         return context
-    if expression.startswith("$.steps."):
-        return _resolve_path(step_results, expression[len("$.steps."):])
+    if expression.startswith(_STEP_REFERENCE_PREFIX):
+        return _resolve_path(step_results, expression[len(_STEP_REFERENCE_PREFIX):])
     if expression == "$.steps":
         return step_results
     return expression
@@ -63,16 +64,29 @@ def _map_step_inputs(
     workflow_input: dict[str, Any],
     context: dict[str, Any],
     step_results: dict[str, Any],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], dict[str, str], dict[str, Any]]:
     mapped: dict[str, Any] = {}
+    missing: dict[str, str] = {}
+    sources: dict[str, Any] = {}
     for key, expr in (step.get("input_map") or {}).items():
-        mapped[key] = _resolve_input_expression(
+        value = _resolve_input_expression(
             expr,
             workflow_input=workflow_input,
             context=context,
             step_results=step_results,
         )
-    return mapped
+        if value is _MISSING:
+            missing[key] = expr
+        mapped[key] = None if value is _MISSING else value
+        if isinstance(expr, str) and expr.startswith(_STEP_REFERENCE_PREFIX):
+            source_key = expr[len(_STEP_REFERENCE_PREFIX):].lstrip(".").split(".", 1)[0]
+            source = step_results.get(source_key)
+            sources[key] = {
+                "reference": expr,
+                "status": "missing" if value is _MISSING else "available",
+                "source_ok": source.get("ok") if isinstance(source, dict) else None,
+            }
+    return mapped, missing, sources
 
 
 def _stringify_template_value(value: Any) -> str:
@@ -108,12 +122,21 @@ def _execute_agent_step(
     run_context: dict[str, Any],
     run_id: str,
     permission_mode: str = "ask",
+    *,
+    input_provenance: dict[str, Any],
 ) -> dict[str, Any]:
     from app.application.chat.runtime import run_agent
 
     config = step.get("config", {}) or {}
     prompt_template = str(config.get("prompt_template", "")).strip()
     prompt = _render_prompt_template(prompt_template, mapped_inputs) if prompt_template else _stringify_template_value(mapped_inputs)
+    if input_provenance:
+        prompt += (
+            "\n\n----- WORKFLOW INPUT SOURCES -----\n"
+            "References marked missing yielded no data. An available value may be empty. "
+            "source_ok describes the source step, even when its reported error fields are available.\n"
+            + json.dumps(input_provenance, ensure_ascii=False)
+        )
     resolutions = run_context.get("_workflow_request_resolutions", {})
     resolution = (
         resolutions.get(str(step.get("id", "")))
@@ -267,7 +290,11 @@ def _execute_step(
         dict[str, Any],
     ] | None = None,
 ) -> dict[str, Any]:
-    mapped_inputs = _map_step_inputs(
+    if step["type"] == "request":
+        if request_executor is None:
+            raise RuntimeError("workflow request executor is not configured")
+        return request_executor(step, context, permission_mode)
+    mapped_inputs, missing, sources = _map_step_inputs(
         step,
         workflow_input=workflow_input,
         context=context,
@@ -277,27 +304,44 @@ def _execute_step(
         resolutions = context.get("_workflow_request_resolutions", {})
         resolution = resolutions.get(str(step.get("id", ""))) if isinstance(resolutions, dict) else None
         if isinstance(resolution, dict) and isinstance(resolution.get("values"), dict):
-            mapped_inputs = {**mapped_inputs, **resolution["values"]}
+            mapped_inputs.update(resolution["values"])
+            for key in resolution["values"]:
+                missing.pop(key, None)
+                sources.pop(key, None)
+    input_provenance = {"workflow_run_id": run_id, "inputs": sources} if sources else {}
+    # An opt-in list of mapped argument names preserves optional inputs in existing workflows.
+    required = (step.get("config") or {}).get("required_inputs", [])
+    if not isinstance(required, list) or any(not isinstance(name, str) or not name.strip() for name in required):
+        return {"ok": False, "status": "blocked", "error": "config.required_inputs must be a list of input names",
+                "error_code": "invalid_required_inputs"}
+    missing_required = {name: missing.get(name) for name in required if name not in mapped_inputs or name in missing}
+    if missing_required:
+        references = ", ".join(f"{name} ({reference})" if reference else name
+                               for name, reference in missing_required.items())
+        return {"ok": False, "status": "blocked", "error": f"Required workflow inputs unavailable: {references}",
+                "error_code": "missing_required_inputs", "missing_inputs": missing_required,
+                **({"input_provenance": input_provenance} if input_provenance else {})}
     if step["type"] == "agent":
-        return _execute_agent_step(
+        result = _execute_agent_step(
             step,
             mapped_inputs,
             context,
             run_id,
             permission_mode,
+            input_provenance=input_provenance,
         )
-    if step["type"] == "request":
-        if request_executor is None:
-            raise RuntimeError("workflow request executor is not configured")
-        return request_executor(step, context, permission_mode)
-    return _execute_tool_step(
-        step,
-        mapped_inputs,
-        context,
-        workflow_id,
-        run_id,
-        permission_mode,
-    )
+    else:
+        result = _execute_tool_step(
+            step,
+            mapped_inputs,
+            context,
+            workflow_id,
+            run_id,
+            permission_mode,
+        )
+    if input_provenance:
+        result["input_provenance"] = input_provenance
+    return result
 
 
 def _resolve_next_step(step: dict[str, Any], *, success: bool) -> str:

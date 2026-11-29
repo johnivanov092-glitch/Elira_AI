@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ._node_test_progress import node_test_env, read_test_progress
 from ._process_activity import read_tree_activity
+from .pytest_hooks._elira_pytest_probe import enable_pytest_observer
 
 
 TEST_EXIT_FIELDS = ("shell_exit_code", "test_exit_code", "test_exit_source", "test_pid")
@@ -46,6 +47,11 @@ def _may_run_tests(command: str, cwd: Path, chain: tuple, conventional: bool) ->
             cwd = cwd / args[-1]
         elif program in ("env", "call") and args:
             return _may_run_tests(" ".join(args), cwd, (*chain, program), conventional)
+        elif program in ("pytest", "py.test") or (
+            (program == "py" or re.fullmatch(r"python(?:\d+(?:\.\d+)?)?", program))
+            and ("-m", "pytest") in zip(args, args[1:])
+        ):
+            return True
         elif program in ("node", "nodejs"):
             if "--test" in args or any("node:test" in arg for arg in args):
                 return True
@@ -130,7 +136,7 @@ def test_events_path(result_path: Path) -> Path:
 
 
 def runner_env(env: dict[str, str], events_path: Path) -> dict[str, str]:
-    child = node_test_env(env, events_path)
+    child = enable_pytest_observer(node_test_env(env, events_path))
     if os.name == "nt":
         child["ELIRA_TEST_EXIT_WATCH"] = "1"
     return child
@@ -179,16 +185,35 @@ def include_test_receipt(result: dict, fields: dict) -> dict:
         others = progress.get("current_count", 0) - len(progress.get("current_tests", ()))
         if others > 0:
             lines.append(f"Других одновременно выполняющихся тестов: {others}.")
+    pytest_outcomes = progress.get("pytest_outcomes")
     if progress.get("completed_count") is not None:
-        lines.append(f"Завершено наблюдаемых тел тестов: {progress['completed_count']}, "
+        observed = "проверок" if pytest_outcomes else "тел тестов"
+        lines.append(f"Завершено наблюдаемых {observed}: {progress['completed_count']}, "
                      f"с исключением: {progress.get('failed_count', 0)}.")
     last = progress.get("last_completed")
     if last:
         lines.append(f"Последний завершившийся тест: {last['name']}.")
     failure = progress.get("first_failure")
     if failure:
-        label = "Ошибка в доступном фрагменте" if progress.get("partial") else "Первая ошибка тела теста"
-        lines.append(f"{label}: {failure['name']} — {failure.get('message', '')}")
+        label = "Первая ошибка pytest" if failure.get("runner") == "pytest" else "Первая ошибка тела теста"
+        if progress.get("partial"):
+            label = "Ошибка в доступном фрагменте"
+        where = failure.get("failure_file")
+        location = f" ({where}:{failure['failure_line']})" if where and failure.get("failure_line") else ""
+        lines.append(f"{label}: {failure['name']}{location} — {failure.get('message', '')}")
+    if pytest_outcomes:
+        lines.append("Исходы pytest: " + ", ".join(f"{status}={count}" for status, count in pytest_outcomes.items()) + ".")
+    for other in progress.get("pytest_failures", ()):
+        if other == failure:
+            continue
+        where = other.get("failure_file")
+        location = f" ({where}:{other['failure_line']})" if where and other.get("failure_line") else ""
+        lines.append(f"Ошибка pytest: {other['name']}{location} — {other.get('message', '')}")
+    if pytest_outcomes:
+        omitted = (pytest_outcomes.get("failed", 0) + pytest_outcomes.get("collection_error", 0)
+                   - len(progress.get("pytest_failures", ())))
+        if omitted > 0:
+            lines.append(f"Других наблюдаемых ошибок pytest: {omitted}.")
     if progress.get("partial"):
         lines.append("Сведения о тестах неполные.")
     activity = fields.get("tree_activity")

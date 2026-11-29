@@ -46,6 +46,9 @@ _POWERSHELL_TEST_ENV = (
     "foreach($k in $vars.Keys){"
     "$old=[Environment]::GetEnvironmentVariable($k);$v=$vars[$k];"
     "if($k -eq 'NODE_OPTIONS' -and $old){$v=$v+' '+$old};"
+    "if($k -eq 'PYTEST_PLUGINS' -and $old){if(($old -split ',') -contains $v){$v=$old}else{$v=$old+','+$v}};"
+    "if($k -eq 'PYTHONPATH' -and $old){$sep=[IO.Path]::PathSeparator;"
+    "if(($old -split $sep) -contains $v){$v=$old}else{$v=$v+$sep+$old}};"
     "$global:__EliraTestEnv[$k]=@($old,$v);"
     "[Environment]::SetEnvironmentVariable($k,$v)}};"
 )
