@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Blocks, Brain, Check, ChevronDown, Code, FileText, Image as ImageIcon, Library, Loader2, Plus, RotateCw, Send, Shield, ShieldAlert, ShieldCheck, Square, X } from "lucide-react";
 import type { CodeAgentMode, ContextUsage, PermissionMode, ReasoningEffort } from "../api/codeAgent";
 import { importResourceToLibrary } from "../api/library";
 import { uploadResource, type ResourceAttachment } from "../api/resources";
 import { Chip } from "../ui/Chip";
 import { MicButton } from "./MicButton";
+import { pastedFiles } from "./pastedFiles";
 import { cn } from "../ui/cn";
 import type { RunControlState } from "./types";
 
@@ -212,6 +213,15 @@ export function Composer({
     }
   }
 
+  // Ctrl+V of a screenshot (or copied files) attaches them like "+"; plain text pastes as usual.
+  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    if (privateHelpnet) return;
+    const files = pastedFiles(e.clipboardData);
+    if (!files.length) return;
+    e.preventDefault();
+    void onPickFiles(files);
+  }
+
   async function onPickFiles(files: FileList | File[] | null) {
     if (privateHelpnet || !files || files.length === 0) return;
     const picked = Array.from(files, (file) => ({ id: nextAttachmentId.current++, status: "uploading" as const, file }));
@@ -392,6 +402,7 @@ export function Composer({
             value={value}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={onKey}
+            onPaste={onPaste}
             disabled={submitting || (running && !allowSteering)}
             placeholder={privateHelpnet
               ? running && !allowSteering ? "Задача выполняется…" : "Задача или вопрос по этому компьютеру…  Enter — отправить"

@@ -6,8 +6,12 @@ import type { StreamCodeAgentArgs } from "../api/codeAgent";
 
 const fake = vi.hoisted(() => ({
   create: vi.fn(), get: vi.fn(), patch: vi.fn(), cancel: vi.fn(), speechStop: vi.fn(),
-  native: false, regions: vi.fn(), drag: vi.fn(),
+  native: false, regions: vi.fn(), drag: vi.fn(), upload: vi.fn(),
   handlers: [] as StreamCodeAgentArgs[],
+}));
+vi.mock("../api/resources", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../api/resources")>(),
+  uploadResource: fake.upload,
 }));
 vi.mock("../api/codeAgent", async (importOriginal) => ({
   ...await importOriginal<typeof import("../api/codeAgent")>(),
@@ -45,7 +49,7 @@ async function click(element: Element): Promise<void> {
 }
 
 async function ask(question: string): Promise<StreamCodeAgentArgs> {
-  await click(container.querySelector('button[title="Спросить"]')!);
+  await click(button("Элира — мини"));
   const input = container.querySelector<HTMLInputElement>(".cmp-input input")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, question);
@@ -74,6 +78,8 @@ beforeEach(async () => {
   fake.native = false;
   fake.regions.mockReset().mockResolvedValue(undefined);
   fake.drag.mockReset().mockResolvedValue(undefined);
+  fake.upload.mockReset().mockImplementation(async (file: File) => (
+    { resource_id: "shot", name: file.name, kind: "image", content_type: file.type, size: file.size }));
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -88,65 +94,76 @@ afterEach(async () => {
 });
 
 describe("companion mini-chat interactions", () => {
-  it("adds a persistent mini view and restores the original full-body frame", async () => {
-    const originalBody = container.querySelector<HTMLImageElement>(".cmp-body img")!.src;
-    expect(container.querySelector(".cmp-mini")).toBeNull();
-    await click(button("Свернуть в мини"));
-    expect(container.querySelector(".cmp-figure")).toBeNull();
+  it("shows only the round Spark: no full-body figure and no view switch", async () => {
     expect(container.querySelector(".cmp-mini-mark")).not.toBeNull();
-    expect(localStorage.getItem("elira.companion.viewMode")).toBe("mini");
-
-    await act(async () => { root.unmount(); });
-    root = createRoot(container);
-    await act(async () => { root.render(<CompanionApp />); });
-    expect(container.querySelector(".cmp-mini")).not.toBeNull();
-    await click(button("Показать персонажа"));
-    expect(container.querySelector<HTMLImageElement>(".cmp-body img")?.src).toBe(originalBody);
-    expect(container.querySelector(".cmp-mini")).toBeNull();
-    expect(localStorage.getItem("elira.companion.viewMode")).toBe("full");
+    expect(container.querySelector(".cmp-figure, .cmp-body, .cmp-root img")).toBeNull();
+    expect(container.querySelector('button[aria-label="Показать персонажа"], button[aria-label="Свернуть в мини"]')).toBeNull();
+    // «Объясни экран» is only in the chat box; nothing waits under the idle spark.
+    expect(container.querySelector(".cmp-dock")).toBeNull();
+    await click(button("Элира — мини"));
+    expect(container.querySelector('.cmp-input button[title="Объясни экран (Ctrl+Shift+E)"]')).not.toBeNull();
   });
 
-  it("removes only the redundant mini Ask control and reopens its saved chat from the Spark", async () => {
-    expect(container.querySelector('.cmp-dock button[title="Спросить"]')).not.toBeNull();
+  it("attaches a screenshot pasted with Ctrl+V to the next question, and leaves text pastes alone", async () => {
+    await click(button("Элира — мини"));
+    const input = container.querySelector<HTMLInputElement>(".cmp-input input")!;
+    const paste = async (clipboardData: unknown) => {
+      const event = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+      event.clipboardData = clipboardData;
+      await act(async () => { input.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    expect(await paste({ items: [], getData: () => "обычный текст" })).toBe(false);
+    expect(container.querySelector(".cmp-file")).toBeNull();
+
+    const shot = new File(["png"], "image.png", { type: "image/png" });
+    expect(await paste({ items: [{ kind: "file", type: "image/png", getAsFile: () => shot }], getData: () => "" })).toBe(true);
+    expect(container.querySelector(".cmp-file")?.textContent).toMatch(/^Скриншот \d{2}-\d{2}-\d{2}\.png$/);
+    expect(fake.upload).toHaveBeenCalledWith(expect.any(File), sessionId);
+    await act(async () => { await Promise.resolve(); });
+    expect(container.querySelector<HTMLButtonElement>('.cmp-input button[aria-label="Отправить"]')!.disabled).toBe(true);
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Что на скриншоте?");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    const handler = fake.handlers.at(-1)!;
+    expect(handler.message).toBe("Что на скриншоте?");
+    expect(handler.resources?.map((item) => item.resource_id)).toEqual(["shot"]);
+    expect(container.querySelector(".cmp-file")).toBeNull();
+    expect(fake.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("reopens its saved chat from the Spark", async () => {
     const handler = await ask("Сохрани мини-разговор");
     await act(async () => {
       handler.onEvent?.({ type: "final_response", step: 1, text: "Сохранённый мини-ответ", citations: [] });
       handler.onEvent?.({ type: "done", ok: true, run_id: handler.runId!, steps: 1, stop_reason: "answer", error: null });
     });
     const ids = bg.getSnapshot(sessionId).turns.map(turn => turn.id);
-    await click(button("Свернуть в мини"));
-    expect(container.querySelectorAll(".cmp-dock button")).toHaveLength(2);
-    expect(container.querySelector('.cmp-dock button[title="Спросить"], .cmp-dock button[title="Открыть мини-чат"]')).toBeNull();
-    expect(container.querySelector('.cmp-dock button[title="Объясни экран (Ctrl+Shift+E)"]')).not.toBeNull();
     await click(button("Закрыть мини-чат"));
     await click(button("Элира — мини"));
     expect(container.querySelector(".cmp-bubble")?.textContent).toContain("Сохранённый мини-ответ");
     expect(bg.getSnapshot(sessionId).turns.map(turn => turn.id)).toEqual(ids);
     expect(fake.create).toHaveBeenCalledTimes(1); expect(fake.cancel).not.toHaveBeenCalled();
-    await click(button("Показать персонажа"));
-    expect(container.querySelectorAll(".cmp-dock button")).toHaveLength(3);
-    expect(container.querySelector('.cmp-dock button[title="Открыть мини-чат"]')).not.toBeNull();
-    expect(container.querySelector(".cmp-body")).not.toBeNull();
   });
 
-  it("falls back to the original view for invalid preferences or unavailable storage", async () => {
-    localStorage.setItem("elira.companion.viewMode", "other");
+  it("stays the round Spark with an old full-view preference or unavailable storage", async () => {
+    localStorage.setItem("elira.companion.viewMode", "full");
     await act(async () => { root.unmount(); });
     root = createRoot(container);
     await act(async () => { root.render(<CompanionApp />); });
-    expect(container.querySelector(".cmp-body")).not.toBeNull();
+    expect(container.querySelector(".cmp-mini-mark")).not.toBeNull();
+    expect(container.querySelector(".cmp-body")).toBeNull();
 
     const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("storage unavailable"); });
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("storage unavailable"); });
     await act(async () => { root.unmount(); });
     root = createRoot(container);
     await act(async () => { root.render(<CompanionApp />); });
-    expect(container.querySelector(".cmp-body")).not.toBeNull();
-    await click(button("Свернуть в мини"));
-    expect(container.querySelector(".cmp-mini")).not.toBeNull();
     expect(container.querySelector(".cmp-mini-mark")).not.toBeNull();
-    await click(button("Показать персонажа"));
-    expect(container.querySelector(".cmp-body")).not.toBeNull();
+    expect(container.querySelector(".cmp-body")).toBeNull();
     read.mockRestore();
   });
 
@@ -163,10 +180,9 @@ describe("companion mini-chat interactions", () => {
     expect(fake.create).not.toHaveBeenCalled();
   });
 
-  it("keeps the current conversation and canonical Stop while switching views", async () => {
+  it("keeps the current conversation and canonical Stop after closing the bubble", async () => {
     const handler = await ask("Не теряй текущую задачу");
     const ids = bg.getSnapshot(sessionId).turns.map((turn) => turn.id);
-    await click(button("Свернуть в мини"));
     expect(bg.isRunning(sessionId)).toBe(true);
     expect(fake.cancel).not.toHaveBeenCalled();
     expect(bg.getSnapshot(sessionId).turns.map((turn) => turn.id)).toEqual(ids);
@@ -179,20 +195,17 @@ describe("companion mini-chat interactions", () => {
     expect(bg.getSnapshot(sessionId).runControlState).toBe("stopped");
     expect(bg.getSnapshot(sessionId).turns.map((turn) => turn.id)).toEqual(ids);
     expect(fake.create).toHaveBeenCalledTimes(1);
-    await click(button("Показать персонажа"));
-    await click(container.querySelector('button[title="Открыть мини-чат"]')!);
+    await click(button("Элира — мини"));
     expect(container.querySelector(".cmp-bubble")?.textContent).toContain("Не теряй текущую задачу");
   });
 
-  it("keeps an unsent question when switching views and opens the same input from the mini keyboard control", async () => {
-    await click(container.querySelector('button[title="Спросить"]')!);
+  it("keeps an unsent question and reopens the same input from the Spark keyboard control", async () => {
+    await click(button("Элира — мини"));
     const input = container.querySelector<HTMLInputElement>(".cmp-input input")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Мой черновик");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await click(button("Свернуть в мини"));
-    expect(container.querySelector<HTMLInputElement>(".cmp-input input")?.value).toBe("Мой черновик");
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
@@ -200,24 +213,19 @@ describe("companion mini-chat interactions", () => {
     // Keyboard activation and accessibility Invoke use the same native button click.
     await click(button("Элира — мини"));
     expect(container.querySelector<HTMLInputElement>(".cmp-input input")?.value).toBe("Мой черновик");
-    await click(button("Показать персонажа"));
-    expect(container.querySelector<HTMLInputElement>(".cmp-input input")?.value).toBe("Мой черновик");
     expect(fake.create).not.toHaveBeenCalled();
   });
 
-  it("reports only the mini hit region after collapsing and does not open the chat after a drag", async () => {
+  it("reports only the Spark hit region while idle and does not open the chat after a drag", async () => {
     fake.native = true;
     vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => { callback(0); return 1; });
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      return this.classList.contains("cmp-mini") ? new DOMRect(490, 388, 52, 52)
-        : this.classList.contains("cmp-figure") ? new DOMRect(300, 100, 230, 345)
-          : new DOMRect(446, 448, 106, 30);
+      return this.classList.contains("cmp-mini") ? new DOMRect(490, 388, 52, 52) : new DOMRect(446, 448, 106, 30);
     });
-    await click(button("Свернуть в мини"));
-    expect(fake.regions).toHaveBeenLastCalledWith([
-      { x: 490, y: 388, width: 52, height: 52 },
-      { x: 446, y: 448, width: 106, height: 30 },
-    ]);
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    await act(async () => { root.render(<CompanionApp />); });
+    expect(fake.regions).toHaveBeenLastCalledWith([{ x: 490, y: 388, width: 52, height: 52 }]);
     const mini = container.querySelector(".cmp-mini")!;
     const pointer = (type: string, x: number) => {
       const event = new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, screenX: x, screenY: 100 });
@@ -241,7 +249,7 @@ describe("companion mini-chat interactions", () => {
     await click(button("Закрыть мини-чат"));
     expect(container.querySelector(".cmp-bubble")).toBeNull();
     expect(container.querySelector(".cmp-input")).toBeNull();
-    expect(container.querySelector('[aria-label="Элира"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="Элира — мини"]')).not.toBeNull();
     expect(fake.speechStop.mock.calls.length).toBe(speechBefore + 1);
     expect(fake.cancel).not.toHaveBeenCalled();
     expect(bg.getSnapshot(sessionId).turns.map((turn) => turn.id)).toEqual(ids);
@@ -251,7 +259,7 @@ describe("companion mini-chat interactions", () => {
       handler.onEvent?.({ type: "done", ok: true, run_id: handler.runId!, steps: 1, stop_reason: "answer", error: null });
     });
     expect(container.querySelector(".cmp-bubble")).toBeNull();
-    await click(container.querySelector('button[title="Открыть мини-чат"]')!);
+    await click(button("Элира — мини"));
     await act(async () => { vi.advanceTimersByTime(7000); });
     expect(container.querySelector(".cmp-bubble")?.textContent).toContain("Сохрани этот разговор");
     expect(container.querySelector(".cmp-bubble")?.textContent).toContain("Сохранённый ответ");

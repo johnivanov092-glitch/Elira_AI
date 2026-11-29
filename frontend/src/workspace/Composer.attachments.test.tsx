@@ -130,6 +130,39 @@ it("waits for both overlapping uploads even if the files have the same name", as
   ]);
 });
 
+async function paste(items: { file?: File; text?: string }): Promise<boolean> {
+  const textarea = container.querySelector("textarea")!;
+  const event = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+  event.clipboardData = {
+    items: items.file ? [{ kind: "file", type: items.file.type, getAsFile: () => items.file }] : [],
+    getData: (type: string) => (type === "text/plain" ? items.text ?? "" : ""),
+  };
+  await act(async () => { textarea.dispatchEvent(event); });
+  return event.defaultPrevented;
+}
+
+it("attaches a pasted screenshot like a picked file and sends it", async () => {
+  const shot = new File(["png"], "image.png", { type: "image/png" });
+  upload.mockImplementation(async (file: File) => ({ ...resource(file, "shot"), kind: "image" }));
+  const send = vi.fn().mockResolvedValue(true);
+  await render(send);
+  expect(await paste({ file: shot })).toBe(true);
+  const uploaded = upload.mock.calls[0][0] as File;
+  expect(uploaded.name).toMatch(/^Скриншот \d{2}-\d{2}-\d{2}\.png$/);
+  expect(uploaded.type).toBe("image/png");
+  expect(container.textContent).toContain("Скриншот");
+  expect(container.querySelector("textarea")!.value).toBe("Проверь вложения");
+  await click(button("Отправить"));
+  expect(send.mock.calls[0][2]).toEqual([{ ...resource(uploaded, "shot"), kind: "image", status: "ready" }]);
+});
+
+it("leaves an ordinary text paste alone, even when an image rides along", async () => {
+  await render(vi.fn().mockResolvedValue(true));
+  expect(await paste({ text: "просто текст" })).toBe(false);
+  expect(await paste({ text: "ячейка таблицы", file: new File(["png"], "image.png", { type: "image/png" }) })).toBe(false);
+  expect(upload).not.toHaveBeenCalled();
+});
+
 it("clears only the attachments in the accepted send", async () => {
   const first = new File(["first"], "first.txt");
   const next = new File(["next"], "next.txt");

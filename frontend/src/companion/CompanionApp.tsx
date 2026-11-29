@@ -1,32 +1,26 @@
-// Desktop companion (John 2026-10-15, variant B): Elira stands at the screen edge in a small
-// transparent window. A click opens a question box, Ctrl+Shift+E (or the eye button) explains the
-// window the user is looking at. The bubble keeps the last exchanges with a reply box, so the
-// conversation goes on; everything runs in the same agent, in its own chat «Компаньон».
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Copy, Eye, Maximize2, MessageSquare, Minimize2, ScanEye, Send, Square, Volume2, X } from "lucide-react";
+// Desktop companion: a round Elira spark at the screen edge in a small transparent window
+// (John 2026-11-30: only the round companion, the full-body figure is gone). A click opens a
+// question box, Ctrl+Shift+E (or the eye button) explains the window the user is looking at.
+// The bubble keeps the last exchanges with a reply box, so the conversation goes on; everything
+// runs in the same agent, in its own chat «Компаньон».
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { Copy, Eye, Image as ImageIcon, Loader2, MessageSquare, ScanEye, Send, Square, Volume2, X } from "lucide-react";
 import MarkdownRenderer from "../components/MarkdownRenderer";
 import { createCodeSession, getCodeSession, patchCodeSession, type ReasoningEffort } from "../api/codeAgent";
 import { uploadResource, type ResourceAttachment } from "../api/resources";
 import type { PermissionMode } from "../api/workflows";
 import * as bg from "../workspace/backgroundRuns";
 import { deserializeTurns, serializeTurns } from "../workspace/turnCodec";
+import { pastedFiles } from "../workspace/pastedFiles";
 import { isAcceptedAnswer } from "../workspace/answerLifecycle";
 import { speak, stop as stopSpeech } from "../workspace/voice";
 import { EliraMark } from "../ui/EliraMark";
-import { FIGURE_X, FRAMES, HEAD_CLIP, useLiveFace } from "./companionFrames";
 import { deriveState, lastAgentTurn, noticeFor, runBusy, speakingMs, stepNote, threadOf, type CompanionState } from "./companionState";
 import { captureScreen, inTauri, onExplainScreen, openMainChat, pngFile, setHitRegions, startWindowDrag, type HitRegion } from "./tauriBridge";
 import "./companion.css";
 
 const SESSION_KEY = "elira.companion.sessionId";
-const VIEW_MODE_KEY = "elira.companion.viewMode";
 const TITLE = "Компаньон";
-type ViewMode = "full" | "mini";
-
-function readViewMode(): ViewMode {
-  try { return localStorage.getItem(VIEW_MODE_KEY) === "mini" ? "mini" : "full"; }
-  catch { return "full"; }
-}
 
 const LABEL: Record<CompanionState, string> = {
   idle: "На связи",
@@ -57,10 +51,12 @@ function readReasoningEffort(): ReasoningEffort {
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** A screenshot or file pasted with Ctrl+V, sent with the next question. */
+type Staged = { id: number; name: string; status: "uploading" | "ready" | "error"; resource?: ResourceAttachment; error?: string };
 const turnIds = (snapshot: bg.RunSnapshot) => snapshot.turns.map((turn) => turn.id);
 
 export default function CompanionApp() {
-  const [viewMode, setViewMode] = useState<ViewMode>(readViewMode);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<bg.RunSnapshot | null>(null);
   const [inputOpen, setInputOpen] = useState(false);
@@ -73,6 +69,8 @@ export default function CompanionApp() {
   const [speaking, setSpeaking] = useState<{ turnId: string; start: number; until: number } | null>(null);
   const [aloud, setAloud] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [staged, setStaged] = useState<Staged[]>([]);
+  const stagedId = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const replyRef = useRef<HTMLInputElement>(null);
@@ -82,10 +80,6 @@ export default function CompanionApp() {
   const regionsRef = useRef("");
   const press = useRef<{ x: number; y: number; dragging: boolean } | null>(null);
   const suppressMiniClick = useRef(false);
-
-  useEffect(() => {
-    try { localStorage.setItem(VIEW_MODE_KEY, viewMode); } catch { /* unavailable storage: keep the current view in memory */ }
-  }, [viewMode]);
 
   useEffect(() => {
     document.documentElement.classList.add("companion-page");
@@ -193,15 +187,51 @@ export default function CompanionApp() {
     return () => { cancelled = true; off(); };
   }, []);
 
+  const stagedReady = staged.every((item) => item.status === "ready");
+
+  const onPaste = (event: ReactClipboardEvent<HTMLInputElement>) => {
+    const files = pastedFiles(event.clipboardData);
+    if (!files.length) return;
+    event.preventDefault();
+    const entries = files.map((file) => ({ id: ++stagedId.current, name: file.name, file }));
+    setStaged((previous) => [...previous, ...entries.map(({ id, name }) => ({ id, name, status: "uploading" as const }))]);
+    const update = (id: number, patch: Partial<Staged>) =>
+      setStaged((previous) => previous.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+    void (async () => {
+      let chat: string;
+      try { chat = await ensureSession(); } catch (error) {
+        entries.forEach(({ id }) => update(id, { status: "error", error: errorText(error) }));
+        return;
+      }
+      await Promise.all(entries.map(async ({ id, file }) => {
+        try {
+          const ref = await uploadResource(file, chat);
+          update(id, { status: "ready", resource: { ...ref, status: "ready" } });
+        } catch (error) { update(id, { status: "error", error: errorText(error) }); }
+      }));
+    })();
+  };
+
   const send = async (text: string, clear: () => void) => {
     const question = text.trim();
-    if (!question || running || capturing) return;
+    if (!question || running || capturing || !stagedReady) return;
+    const resources = staged.map((item) => item.resource!).filter(Boolean);
     clear();
+    setStaged([]);
     setInputOpen(false);
     setBubbleDismissed(false);
     setLocalNotice(null);
-    try { await ask(question); } catch (error) { setLocalNotice(`Не получилось отправить: ${errorText(error)}`); }
+    try { await ask(question, resources.length ? resources : undefined); } catch (error) { setLocalNotice(`Не получилось отправить: ${errorText(error)}`); }
   };
+
+  const stagedChips = staged.map((item) => (
+    <span key={item.id} className={`cmp-file${item.status === "error" ? " cmp-file--error" : ""}`} title={item.error ?? item.name}>
+      {item.status === "uploading" ? <Loader2 size={11} className="cmp-spin" /> : <ImageIcon size={11} />}
+      <span>{item.name}</span>
+      <button type="button" aria-label={`Убрать ${item.name}`}
+        onClick={() => setStaged((previous) => previous.filter(({ id }) => id !== item.id))}><X size={10} /></button>
+    </span>
+  ));
 
   // A fresh answer is typed out with lips moving, then it stays in the bubble.
   useEffect(() => {
@@ -228,7 +258,6 @@ export default function CompanionApp() {
   const lastAgent = lastAgentTurn(snapshot);
   const speakingUntil = speaking && speaking.turnId === lastAgent?.id ? speaking.until : 0;
   const state = deriveState({ snapshot, capturing, inputOpen, aloud, speakingUntil, now });
-  const face = useLiveFace(state);
   const typing = speakingUntil > now && speaking;
   const latestAnswer = [...thread].reverse().find((item) => item.role === "agent" && item.text)?.text ?? "";
 
@@ -284,12 +313,8 @@ export default function CompanionApp() {
         void startWindowDrag();
       }
     },
-    onPointerUp: () => {
-      const current = press.current;
-      press.current = null;
-      if (viewMode === "mini" || !current || current.dragging || capturing) return;
-      openConversation();
-    },
+    // The spark opens the chat from its click handler: keyboard and accessibility Invoke use it too.
+    onPointerUp: () => { press.current = null; },
     onPointerCancel: () => { press.current = null; },
   };
 
@@ -306,9 +331,6 @@ export default function CompanionApp() {
       if (!root) return;
       const regions: HitRegion[] = [...root.querySelectorAll<HTMLElement>("[data-hit]")].map((element) => {
         const rect = element.getBoundingClientRect();
-        if (element.dataset.hit === "figure") {
-          return { x: rect.left + rect.width * FIGURE_X.from, y: rect.top, width: rect.width * (FIGURE_X.to - FIGURE_X.from), height: rect.height };
-        }
         return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
       });
       const key = JSON.stringify(regions.map((region) => [region.x, region.y, region.width, region.height].map(Math.round)));
@@ -324,7 +346,7 @@ export default function CompanionApp() {
     ? noticeFor(lastAgent) : null;
   const thinkingLine = controlNotice ?? stepNote(lastAgent) ?? LABEL.thinking;
   return (
-    <div className={`cmp-root cmp--${state}${viewMode === "mini" ? " cmp--mini" : ""}`} ref={rootRef}>
+    <div className={`cmp-root cmp--${state}`} ref={rootRef}>
       {bubble ? (
         <div className="cmp-bubble" data-hit="bubble">
           <button type="button" className="cmp-icon cmp-close" onClick={closeBubble} aria-label="Закрыть мини-чат"><X size={14} /></button>
@@ -354,23 +376,25 @@ export default function CompanionApp() {
             <button className="cmp-chip" onClick={() => void openMainChat(sessionId)}><MessageSquare size={13} /> Открыть в чате</button>
           </div>
           <form className="cmp-reply" onSubmit={(event) => { event.preventDefault(); void send(reply, () => setReply("")); }}>
+            {stagedChips}
             <input
               ref={replyRef} value={reply} placeholder={running ? "Элира отвечает…" : "Ответить…"} disabled={running || capturing}
-              onChange={(event) => setReply(event.target.value)}
+              onChange={(event) => setReply(event.target.value)} onPaste={onPaste}
               onKeyDown={(event) => { if (event.key === "Escape") closeBubble(); }}
             />
-            <button type="submit" className="cmp-icon" disabled={!reply.trim() || running || capturing} aria-label="Отправить"><Send size={15} /></button>
+            <button type="submit" className="cmp-icon" disabled={!reply.trim() || running || capturing || !stagedReady} aria-label="Отправить"><Send size={15} /></button>
             <button type="button" className="cmp-icon" disabled={running || capturing} onClick={() => void explainScreen()} title="Объясни экран (Ctrl+Shift+E)"><ScanEye size={15} /></button>
           </form>
         </div>
       ) : inputOpen ? (
         <form className="cmp-input" data-hit="input" onSubmit={(event) => { event.preventDefault(); void send(draft, () => setDraft("")); }}>
+          {stagedChips}
           <input
             autoFocus value={draft} placeholder="Спроси Элиру…"
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => setDraft(event.target.value)} onPaste={onPaste}
             onKeyDown={(event) => { if (event.key === "Escape") setInputOpen(false); }}
           />
-          <button type="submit" className="cmp-icon" disabled={!draft.trim()} aria-label="Отправить"><Send size={15} /></button>
+          <button type="submit" className="cmp-icon" disabled={!draft.trim() || !stagedReady} aria-label="Отправить"><Send size={15} /></button>
           <button type="button" className="cmp-icon" onClick={() => void explainScreen()} title="Объясни экран (Ctrl+Shift+E)"><ScanEye size={15} /></button>
         </form>
       ) : (state === "looking" || state === "thinking") && (
@@ -380,36 +404,20 @@ export default function CompanionApp() {
             : <><span className="cmp-dots"><i /><i /><i /></span><span>{thinkingLine}</span></>}
         </div>
       )}
-      {viewMode === "mini" ? (
-        <button type="button" className="cmp-mini" data-hit="mini" aria-label="Элира — мини"
-          title="Нажми, чтобы спросить; потяни, чтобы передвинуть" {...avatarPointerHandlers}
-          onClick={(event) => {
-            if ((event.detail === 0 || !suppressMiniClick.current) && !capturing) openConversation();
-            suppressMiniClick.current = false;
-          }}>
-          <EliraMark className="cmp-mini-mark" id="companion-mini-mark" />
-        </button>
-      ) : <div
-        className="cmp-figure" data-hit="figure" role="button" aria-label="Элира" title="Нажми, чтобы спросить; потяни, чтобы передвинуть"
-        {...avatarPointerHandlers}
-      >
-        <span className="cmp-aura" />
-        <div className="cmp-body">
-          <img src={FRAMES.idle} alt="" draggable={false} />
-          <img src={FRAMES[face]} alt="" draggable={false} style={{ clipPath: HEAD_CLIP }} />
+      <button type="button" className="cmp-mini" data-hit="mini" aria-label="Элира — мини"
+        title="Нажми, чтобы спросить; потяни, чтобы передвинуть" {...avatarPointerHandlers}
+        onClick={(event) => {
+          if ((event.detail === 0 || !suppressMiniClick.current) && !capturing) openConversation();
+          suppressMiniClick.current = false;
+        }}>
+        <EliraMark className="cmp-mini-mark" id="companion-mini-mark" />
+      </button>
+      {/* «Объясни экран» lives in the chat box (and Ctrl+Shift+E); under the spark only Stop of a running task. */}
+      {!bubble && runBusy(snapshot) && (
+        <div className="cmp-dock" data-hit="dock">
+          <CompanionStopControl snapshot={snapshot} onStop={stopRun} compact />
         </div>
-      </div>}
-      <div className="cmp-dock" data-hit="dock">
-        <button type="button" className="cmp-dock-btn"
-          onClick={() => setViewMode(viewMode === "full" ? "mini" : "full")}
-          title={viewMode === "full" ? "Свернуть в мини" : "Показать персонажа"}
-          aria-label={viewMode === "full" ? "Свернуть в мини" : "Показать персонажа"}>
-          {viewMode === "full" ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-        </button>
-        {viewMode === "full" && <button className="cmp-dock-btn" onClick={openConversation} title={hasConversation ? "Открыть мини-чат" : "Спросить"}><MessageSquare size={15} /></button>}
-        <button className="cmp-dock-btn" onClick={() => void explainScreen()} title="Объясни экран (Ctrl+Shift+E)"><ScanEye size={15} /></button>
-        {!bubble && <CompanionStopControl snapshot={snapshot} onStop={stopRun} compact />}
-      </div>
+      )}
     </div>
   );
 }
