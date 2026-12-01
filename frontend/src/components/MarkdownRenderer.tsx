@@ -14,6 +14,7 @@ import { isLocalApiAssetUrl } from "../api/apiUtils";
 import { displayHostname } from "../ui/urlDisplay";
 import { DownloadLink } from "./DownloadLink";
 import { ExternalBrowserLink } from "./ExternalLink";
+import { isSourceLabel, sourceKey, type SourceNumbers } from "./sourceFootnotes";
 
 type InlinePattern = {
   re: RegExp;
@@ -33,10 +34,20 @@ type MarkdownRendererProps = {
   content?: unknown;
   citations?: SourceCitation[];
   apiTransport?: ApiTransport;
+  /** Numbers of the answer's cited pages: their code-made links render as small footnote marks. */
+  sourceNumbers?: SourceNumbers;
 };
 
 const CitationContext = createContext<SourceCitation[] | undefined>(undefined);
 const AssetTransportContext = createContext<ApiTransport | undefined>(undefined);
+const SourceNumbersContext = createContext<SourceNumbers | undefined>(undefined);
+
+// A link the backend made for a read page ("[host, date](url)") is a footnote mark; any other link stays a link.
+function WebLink({ url, label }: { url: string; label: string }) {
+  const footnote = useContext(SourceNumbersContext)?.get(sourceKey(url));
+  if (!footnote || !isSourceLabel(label, url)) return <ExternalBrowserLink href={url} className="md-link">{label}</ExternalBrowserLink>;
+  return <sup className="md-source-ref"><ExternalBrowserLink href={url} title={footnote.label} aria-label={`Источник ${footnote.n}: ${footnote.label}`}>{footnote.n}</ExternalBrowserLink></sup>;
+}
 
 function ApiImage({ url, alt }: { url: string; alt: string }) {
   const transport = useContext(AssetTransportContext);
@@ -106,7 +117,7 @@ const INLINE_PATTERNS: InlinePattern[] = [
       const displayName = isFilename(label) ? label : (extractFilename(url) || label);
       return <ApiDownload key={k} url={url} name={displayName} />;
     }
-    return <ExternalBrowserLink key={k} href={url} className="md-link">{label}</ExternalBrowserLink>;
+    return <WebLink key={k} url={url} label={label} />;
   }},
   // Bare URL (not already inside []() — the link pattern above matches earlier at
   // its "[" so it wins there). Trailing punctuation is left out of the link.
@@ -318,7 +329,7 @@ function parseTableAlign(sepLine: string): (("left" | "center" | "right") | null
 }
 
 // ─── Главный компонент (React.memo) ────────────────────────────
-function MarkdownRendererInner({ content, citations, apiTransport }: MarkdownRendererProps) {
+function MarkdownRendererInner({ content, citations, apiTransport, sourceNumbers }: MarkdownRendererProps) {
   if (!content) return null;
 
   const text = normalizeStructuredMarkdown(stripOuterCodeFence(String(content)));
@@ -451,7 +462,7 @@ function MarkdownRendererInner({ content, citations, apiTransport }: MarkdownRen
     }
   }
 
-  return <AssetTransportContext.Provider value={apiTransport}><CitationContext.Provider value={citations}><div className="md-root">{elements}</div></CitationContext.Provider></AssetTransportContext.Provider>;
+  return <AssetTransportContext.Provider value={apiTransport}><CitationContext.Provider value={citations}><SourceNumbersContext.Provider value={sourceNumbers}><div className="md-root">{elements}</div></SourceNumbersContext.Provider></CitationContext.Provider></AssetTransportContext.Provider>;
 }
 
 export default React.memo(MarkdownRendererInner);

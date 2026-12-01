@@ -144,6 +144,22 @@
   border-bottom-color: #7cacf8;
 }
 
+/* Footnote mark of a cited web page (owner 2026-12-01); the source is listed once under the answer. */
+.md-source-ref {
+  margin-left: 1px;
+  font-size: 0.72em;
+  line-height: 0;
+}
+.md-source-ref a {
+  padding: 0 2px;
+  border-radius: 4px;
+  color: var(--color-ac);
+  text-decoration: none;
+}
+.md-source-ref a:hover {
+  background: var(--color-acs);
+}
+
 /* Кнопка скачивания */
 .md-download-btn {
   background: rgba(100,200,255,0.08);

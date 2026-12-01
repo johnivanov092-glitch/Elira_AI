@@ -1,7 +1,9 @@
 import { CheckCircle2, ChevronDown, ChevronRight, Download, Loader2, RotateCcw, Volume2 } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import MarkdownRenderer, { SourceCitationLink } from "../components/MarkdownRenderer";
 import { DownloadLink } from "../components/DownloadLink";
+import { ExternalBrowserLink } from "../components/ExternalLink";
+import { sourceFootnotes, sourceNumbers, type SourceNumbers } from "../components/sourceFootnotes";
 import { AnswerMediaGallery } from "./AnswerMediaGallery";
 import { ToolActivity } from "./ToolCallGroup";
 import type { AnswerMediaItem, SourceCitation, CompletionStatus, CriterionState } from "../api/codeAgent";
@@ -35,13 +37,13 @@ function splitAnswerIntro(text: string): [string, string] {
   return [blocks.slice(0, introBlocks).join("\n\n"), blocks.slice(introBlocks).join("\n\n")];
 }
 
-function AnswerWithMedia({ text, media, citations, apiTransport }: { text: string; media: AnswerMediaItem[]; citations?: SourceCitation[]; apiTransport?: ApiTransport }) {
+function AnswerWithMedia({ text, media, citations, apiTransport, numbers }: { text: string; media: AnswerMediaItem[]; citations?: SourceCitation[]; apiTransport?: ApiTransport; numbers?: SourceNumbers }) {
   const [intro, details] = splitAnswerIntro(text);
   return (
     <>
-      <MarkdownRenderer content={intro} citations={citations} apiTransport={apiTransport} />
+      <MarkdownRenderer content={intro} citations={citations} apiTransport={apiTransport} sourceNumbers={numbers} />
       <AnswerMediaGallery media={media} apiTransport={apiTransport} />
-      {details && <MarkdownRenderer content={details} citations={citations} apiTransport={apiTransport} />}
+      {details && <MarkdownRenderer content={details} citations={citations} apiTransport={apiTransport} sourceNumbers={numbers} />}
     </>
   );
 }
@@ -63,6 +65,9 @@ export const AgentTurnView = memo(function AgentTurnView({ turn, onResume, apiTr
     }
   }
   const downloads = deriveArtifacts([turn]).downloads;
+  // Owner 2026-12-01: each cited page once under the answer, small numbers in the text.
+  const footnotes = useMemo(() => sourceFootnotes(visibleText), [visibleText]);
+  const numbers = useMemo(() => sourceNumbers(footnotes), [footnotes]);
   const activity = <ToolActivity calls={turn.toolCalls} notes={turn.stepNotes} activeTool={turn.running ? turn.activeTool : undefined} stopReason={turn.running ? undefined : turn.stopReason} reasoning={turn.running && turn.reasoningActive} />;
   const collapseActivity = isAcceptedAnswer(turn) && Boolean(turn.stepNotes?.length || turn.toolCalls.length);
   const [speaking, setSpeaking] = useState(false);
@@ -122,8 +127,18 @@ export const AgentTurnView = memo(function AgentTurnView({ turn, onResume, apiTr
         <div className="text-[13.8px] leading-relaxed">
           {liveDraft && <div className="mb-1 text-[11px] text-mut">Ответ формируется…</div>}
           {turn.media?.length
-            ? <AnswerWithMedia text={turn.text} media={turn.media} citations={turn.answerState === "draft" ? undefined : turn.citations} apiTransport={apiTransport} />
-            : <MarkdownRenderer content={turn.text} citations={turn.answerState === "draft" ? undefined : turn.citations} apiTransport={apiTransport} />}
+            ? <AnswerWithMedia text={turn.text} media={turn.media} citations={turn.answerState === "draft" ? undefined : turn.citations} apiTransport={apiTransport} numbers={numbers} />
+            : <MarkdownRenderer content={turn.text} citations={turn.answerState === "draft" ? undefined : turn.citations} apiTransport={apiTransport} sourceNumbers={numbers} />}
+          {footnotes.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11.5px] text-mut" data-answer-sources>
+              {footnotes.map((item) => (
+                <span key={item.url} className="min-w-0">
+                  <span className="text-ac">{item.n}</span>{" — "}
+                  <ExternalBrowserLink href={item.url} className="hover:text-tx" title={item.url}>{item.label}</ExternalBrowserLink>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
