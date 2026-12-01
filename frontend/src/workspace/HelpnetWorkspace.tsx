@@ -16,6 +16,7 @@ import { HelpnetDeviceFiles } from "./HelpnetDeviceFiles";
 import { HelpnetDeviceAccess } from "./HelpnetDeviceAccess";
 import { HelpnetPackageControls } from "./HelpnetPackageControls";
 import { useHelpnetRefresh } from "./useHelpnetRefresh";
+import { HelpnetCodeUpdate } from "./HelpnetCodeUpdate";
 import helpnetIcon from "../assets/helpnet-mark.svg";
 import "./HelpnetWorkspace.css";
 
@@ -313,6 +314,7 @@ export function HelpnetWorkspace({ onBack }: { onBack?: () => void }) {
     </aside>
     <main className="helpnet-main">
       {!sidebarOpen && !active && <div className="helpnet-client-header"><button className="helpnet-panel-toggle" aria-label="Показать список ПК" onClick={toggleSidebar}><PanelLeft size={18}/></button></div>}
+      <HelpnetCodeUpdate/>
       {error && <div role="alert" className="helpnet-connection-error"><span>{error}</span><button disabled={refreshing} onClick={() => void refreshList()}>Повторить</button></div>}
       {actionError && <div role="alert" className="helpnet-connection-error"><span>{actionError}</span><button onClick={() => setActionError("")}>Скрыть</button></div>}
       {notice && <div role="status" className="flex justify-between gap-3 border-b border-line p-3 text-sm">

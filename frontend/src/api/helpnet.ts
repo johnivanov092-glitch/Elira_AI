@@ -11,6 +11,25 @@ export function helpnetRequest<T = unknown>(path: string, options?: ApiRequestOp
   return request<T>(path, options, HELPNET_TRANSPORT);
 }
 
+/** Outcome the restart task writes (operator-restart.json), only its non-sensitive fields. */
+export type HelpnetRestartOutcome = {
+  status: "requested" | "done" | "failed" | "refused";
+  reason?: string; operation?: string; requested_at?: string; started?: string; finished?: string;
+};
+/** Whether the operator still runs the backend code it started with (operator-only route). */
+export type HelpnetRuntimeCode = {
+  stale: boolean; loaded_commit: string | null; current_commit: string | null; uncommitted: number | null;
+  started_at: number; restart: { task_installed: boolean; last: HelpnetRestartOutcome | null };
+};
+
+export function fetchHelpnetRuntimeCode(signal?: AbortSignal): Promise<HelpnetRuntimeCode> {
+  return helpnetRequest<HelpnetRuntimeCode>("/api/helpnet/runtime/code", { signal });
+}
+
+export function restartHelpnetOperator(): Promise<HelpnetRestartOutcome> {
+  return helpnetRequest<HelpnetRestartOutcome>("/api/helpnet/runtime/restart", { method: "POST" });
+}
+
 export type HelpnetBootstrapIssue = {
   id: string; device: string; request_id: string; package_request_id: string; job_id: string;
   kind: "initial_patch" | "recovery"; operations: string[];

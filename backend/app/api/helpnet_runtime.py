@@ -20,7 +20,8 @@ CONTROL_PORT = 8742
 def operator_app(ui_dir: str | Path) -> FastAPI:
     from app.api.routes.registry import ALL_ROUTERS
     from app.application.it_ops import helpnet_disconnect, helpnet_watch
-    from app.infrastructure.it_ops import support
+    from app.core.config import DATA_DIR
+    from app.infrastructure.it_ops import operator_code, support
 
     @asynccontextmanager
     async def lifespan(app):
@@ -35,6 +36,9 @@ def operator_app(ui_dir: str | Path) -> FastAPI:
             helpnet_disconnect.stop_worker()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    # Taken when the operator process builds its app: the code it is about to serve. Only the operator
+    # sets it, so the shared /api/helpnet/runtime routes answer here and 404 in desktop Elira.
+    app.state.helpnet_operator_code = operator_code.OperatorCode(DATA_DIR)
     allowed_hosts = {f"127.0.0.1:{CONTROL_PORT}", f"localhost:{CONTROL_PORT}"}
     # Only the same-origin web UI and Tauri's bundled Windows origin may call it.
     allowed_origins = {"http://" + host for host in allowed_hosts} | {"http://tauri.localhost"}

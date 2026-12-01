@@ -10,6 +10,7 @@ from app.api.routes.helpnet import router as helpnet_router
 from app.api.routes.helpnet_maintenance import router as helpnet_maintenance_router
 from app.api.routes.helpnet_fleet import router as helpnet_fleet_router
 from app.api.routes.helpnet_updates import router as helpnet_updates_router
+from app.api.routes.helpnet_operator_code import router as helpnet_operator_code_router
 from app.api.routes.library_sqlite import router as library_sqlite_router
 from app.api.routes.media_routes import router as media_router
 from app.api.routes.mcp_routes import router as mcp_router
@@ -36,6 +37,7 @@ ALL_ROUTERS = (
     helpnet_maintenance_router,
     helpnet_fleet_router,
     helpnet_updates_router,
+    helpnet_operator_code_router,
     workflow_router,
     voice_router,
     telegram_router,

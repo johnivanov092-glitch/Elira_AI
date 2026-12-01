@@ -13,6 +13,7 @@ vi.mock("./sharedChatTasks", () => ({ ChatTasks: () => null }));
 vi.mock("./WorkflowRequestCard", () => ({ WorkflowRequestTray: () => null }));
 vi.mock("./HelpnetDeviceAccess", () => ({ HelpnetDeviceAccess: () => null }));
 vi.mock("./HelpnetPackageControls", () => ({ HelpnetPackageControls: () => null }));
+vi.mock("./HelpnetCodeUpdate", () => ({ HelpnetCodeUpdate: () => null }));
 vi.mock("./HelpnetMaintenance", async importOriginal => ({ ...await importOriginal<typeof import("./HelpnetMaintenance")>(), HelpnetMaintenance: () => <div data-testid="maintenance"/> }));
 
 import { HelpnetFleet } from "./HelpnetFleet";

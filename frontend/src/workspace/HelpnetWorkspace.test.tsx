@@ -14,6 +14,7 @@ vi.mock("../api/codeAgent", () => ({ streamCodeAgent: api.stream, cancelCodeAgen
 vi.mock("./WorkflowRequestCard", () => ({ WorkflowRequestTray: () => null }));
 vi.mock("./HelpnetDeviceAccess", () => ({ HelpnetDeviceAccess: () => <div data-testid="device-access"/> }));
 vi.mock("./HelpnetPackageControls", () => ({ HelpnetPackageControls: () => <div data-testid="full-package-controls"/> }));
+vi.mock("./HelpnetCodeUpdate", () => ({ HelpnetCodeUpdate: () => null }));
 
 import { HelpnetWorkspace, type CatalogSyncState } from "./HelpnetWorkspace";
 import { ApiError } from "../api/client";

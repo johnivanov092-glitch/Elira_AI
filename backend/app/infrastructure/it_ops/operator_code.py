@@ -1,0 +1,150 @@
+"""Does the Helpnet operator still run the backend code it started with, and its on-demand restart.
+
+Owner 2026-12-01: a button in Helpnet instead of restarting the operator by hand or from Elira.bat.
+The operator keeps the Python code it imported at start in memory, so a backend change in the shared
+working tree reaches the PC chats only after a restart; the UI (frontend/dist) is read from disk on
+every request and needs none. The operator cannot safely restart itself (stopping its scheduled task
+ends its own process tree), so the button runs a separate scheduled task. That task calls the same
+checked procedure as the manual restart (quiet check, settings and database copies, device list and
+catalog check, rollback on failure) and writes its outcome to ``operator-restart.json`` in the
+operator's data folder, which ``status`` reports.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+RESTART_TASK = "Helpnet-Elira-Pilot-Operator-Restart"
+STATUS_FILE = "operator-restart.json"
+# The code a running operator holds in memory; skills, the UI and data are read live.
+CODE_DIRS = ("backend/app", "shared")
+CODE_FILES = ("backend/.env.local",)
+_ROOT = Path(__file__).resolve().parents[4]
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class RestartRefused(RuntimeError):
+    """The restart was not requested; the message says why, for the operator."""
+
+
+def _run(args: list[str], timeout: int = 15) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+class CodeFingerprint:
+    """Content hash of the backend code; a file is re-read only when its size or mtime changed."""
+
+    def __init__(self, root: Path = _ROOT) -> None:
+        self.root = root
+        self._seen: dict[str, tuple[int, int, str]] = {}
+
+    def files(self) -> list[Path]:
+        found = [path for folder in CODE_DIRS for path in (self.root / folder).rglob("*.py")
+                 if "__pycache__" not in path.parts]
+        found += [self.root / name for name in CODE_FILES if (self.root / name).is_file()]
+        return sorted(found)
+
+    def __call__(self) -> str:
+        digest = hashlib.sha256()
+        seen: dict[str, tuple[int, int, str]] = {}
+        for path in self.files():
+            name = path.relative_to(self.root).as_posix()
+            try:
+                stat = path.stat()
+                cached = self._seen.get(name)
+                if cached and cached[:2] == (stat.st_size, stat.st_mtime_ns):
+                    content = cached[2]
+                else:
+                    content = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                continue
+            seen[name] = (stat.st_size, stat.st_mtime_ns, content)
+            digest.update(f"{name}\0{content}\n".encode("utf-8"))
+        self._seen = seen
+        return digest.hexdigest()
+
+
+def git_commit(root: Path = _ROOT) -> str | None:
+    result = _run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"])
+    if not result or result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def uncommitted_code(root: Path = _ROOT) -> int | None:
+    """Tracked backend files with uncommitted edits: a restart would load someone's unfinished work."""
+    result = _run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no", "--", *CODE_DIRS])
+    if not result or result.returncode != 0:
+        return None
+    return sum(1 for line in result.stdout.splitlines() if line.strip())
+
+
+def task_installed() -> bool:
+    result = _run(["schtasks", "/Query", "/TN", RESTART_TASK])
+    return bool(result and result.returncode == 0)
+
+
+def run_task() -> None:
+    result = _run(["schtasks", "/Run", "/TN", RESTART_TASK], timeout=30)
+    if not result or result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()[:200] if result else "schtasks не запустился"
+        raise RestartRefused(f"Не удалось запустить задачу перезапуска: {detail}")
+
+
+def last_restart(data_dir: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads((data_dir / STATUS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    keep = ("status", "reason", "operation", "requested_at", "started", "finished")
+    return {key: value[key] for key in keep if key in value}
+
+
+class OperatorCode:
+    """Created once per operator process: what it loaded, compared with the working tree now."""
+
+    def __init__(self, data_dir: Path, root: Path = _ROOT) -> None:
+        self.data_dir = data_dir
+        self.root = root
+        self.fingerprint = CodeFingerprint(root)
+        self.loaded = self.fingerprint()
+        self.loaded_commit = git_commit(root)
+        self.started_at = time.time()
+
+    def status(self) -> dict[str, Any]:
+        stale = self.fingerprint() != self.loaded
+        return {
+            "stale": stale,
+            "loaded_commit": self.loaded_commit,
+            "current_commit": git_commit(self.root),
+            "uncommitted": uncommitted_code(self.root) if stale else 0,
+            "started_at": self.started_at,
+            "restart": {"task_installed": task_installed(), "last": last_restart(self.data_dir)},
+        }
+
+    def request_restart(self) -> dict[str, Any]:
+        if self.fingerprint() == self.loaded:
+            raise RestartRefused("Код бэкенда не менялся с запуска — перезапуск не нужен.")
+        dirty = uncommitted_code(self.root)
+        if dirty is None:
+            raise RestartRefused("Не удалось проверить рабочую папку через git — перезапуск не запущен.")
+        if dirty:
+            raise RestartRefused(f"В рабочей папке есть незакоммиченные правки бэкенда ({dirty} файл.): "
+                                 "перезапуск загрузил бы незаконченную работу. Сначала закоммитьте или отмените их.")
+        if not task_installed():
+            raise RestartRefused("Задача перезапуска не установлена: "
+                                 "shared_backend.py --install-task (навык helpnet-private-switch).")
+        requested = {"status": "requested", "requested_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        (self.data_dir / STATUS_FILE).write_text(json.dumps(requested, ensure_ascii=False), encoding="utf-8")
+        run_task()
+        return requested
