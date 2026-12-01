@@ -17,8 +17,10 @@ BACKEND_ROOT = ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.api.routes.code_agent_routes import _stream_with_workflow_requests  # noqa: E402
 from app.api.routes.event_bus_routes import router as event_bus_router  # noqa: E402
 from app.api.routes.workflow_routes import router as workflow_router  # noqa: E402
+from app.application.code_agent.agent_loop import stream_code_agent  # noqa: E402
 from app.application.event_bus import runtime as event_bus  # noqa: E402
 from app.application.workflows import db_path as workflow_db_path  # noqa: E402
 from app.application.workflows.request_lifecycle import (  # noqa: E402
@@ -745,6 +747,64 @@ class WorkflowRequestApiTest(unittest.TestCase):
             "project_root": "D:/Project",
             "secret_ref": "vault:token",
         })
+
+    def test_composer_question_accepts_a_custom_answer_outside_its_options(self) -> None:
+        root = Path(self._tmpdir.name)
+        run_id = "composer-custom-answer"
+        question = "Какой результат нужен?"
+        options = ["Вариант А", "Вариант Б"]
+        answer = "Сравнить результаты.\nПриложить исходные данные."
+        model_messages: list[dict] = []
+
+        def chat(**kwargs):
+            model_messages.extend(kwargs["messages"])
+            if any(message["role"] == "tool" for message in kwargs["messages"]):
+                return {"message": {"content": "Уточнение принято.", "tool_calls": []}}
+            return {"message": {"content": "", "tool_calls": [{"function": {
+                "name": "ask_user",
+                "arguments": {"question": question, "options": options},
+            }}]}}
+
+        def respond_after_projection():
+            for event in stream_code_agent(
+                user_message="Уточни количество.", project_root=root, run_id=run_id,
+                chat_fn=chat, auto_remember=False, permission_mode="bypass",
+            ):
+                yield event
+                if event["type"] != "workflow_request":
+                    continue
+                # The composer has stored the request before asking for the next event.
+                pending = self.client.get("/api/agent-os/workflow-requests", params={"status": "pending"})
+                self.assertEqual(pending.status_code, 200, pending.text)
+                request, = pending.json()["requests"]
+                answer_schema = request["schema"]["properties"]["answer"]
+                self.assertEqual(answer_schema["enum"], options)
+                response = self.client.post(
+                    f"/api/agent-os/workflow-requests/{request['request_id']}/resolve",
+                    json={"action": "accept", "values": {"answer": answer}},
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["request"]["status"], "resolved")
+                self.assertIs(answer_schema.get("x-elira-allow-custom"), True)
+
+        with (
+            patch.dict("os.environ", {"ELIRA_AGENT_RUNS_DIR": str(root / "runs")}),
+            patch("app.api.routes.workflow_routes.helpnet_store.agent_run_root", return_value=None),
+        ):
+            events = list(_stream_with_workflow_requests(
+                respond_after_projection(), code_agent_run_id=run_id, permission_mode="bypass",
+            ))
+
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertTrue(events[-1]["ok"], events[-1])
+        workflow_inputs = [event["workflow_input"] for event in events if "workflow_input" in event]
+        self.assertEqual(len(workflow_inputs), 1)
+        self.assertEqual(workflow_inputs[0]["answer"], answer)
+        encoded_answer = json.dumps(answer, ensure_ascii=False)
+        self.assertTrue(any(
+            message["role"] == "tool" and encoded_answer in message["content"]
+            for message in model_messages
+        ))
 
     def test_code_agent_workflow_preserves_partial_completion_status(self) -> None:
         db_path = workflow_db_path.get_workflow_db_path()

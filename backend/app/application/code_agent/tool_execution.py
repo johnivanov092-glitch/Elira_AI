@@ -289,6 +289,7 @@ def run_ask_user(
     input_rule: dict[str, Any] = {"type": "string", "title": question or "Ответ"}
     if options:
         input_rule["enum"] = options
+        input_rule["x-elira-allow-custom"] = True
     request = {
         "kind": "input", "message": question,
         "schema": {

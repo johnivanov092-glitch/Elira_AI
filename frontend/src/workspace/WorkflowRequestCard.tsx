@@ -43,6 +43,7 @@ type JsonSchemaProperty = {
   description?: string;
   default?: unknown;
   enum?: unknown[];
+  "x-elira-allow-custom"?: boolean;
 };
 
 function schemaProperties(request: WorkflowRequest): Record<string, JsonSchemaProperty> {
@@ -51,10 +52,15 @@ function schemaProperties(request: WorkflowRequest): Record<string, JsonSchemaPr
   return properties as Record<string, JsonSchemaProperty>;
 }
 
-function initialValues(request: WorkflowRequest): Record<string, WorkflowFormValue> {
+function initialValues(
+  properties: Record<string, JsonSchemaProperty>,
+  customAnswer: boolean,
+): Record<string, WorkflowFormValue> {
   const values: Record<string, WorkflowFormValue> = {};
-  for (const [name, property] of Object.entries(schemaProperties(request))) {
-    if (property.type === "boolean") {
+  for (const [name, property] of Object.entries(properties)) {
+    if (customAnswer && name === "answer") {
+      values[name] = "";
+    } else if (property.type === "boolean") {
       values[name] = Boolean(property.default);
     } else if (property.default !== undefined) {
       values[name] = String(property.default);
@@ -106,8 +112,24 @@ export function WorkflowRequestCard({
   onElevation,
   transport,
 }: WorkflowRequestCardProps) {
+  const properties = useMemo(() => schemaProperties(request), [request]);
+  const required = useMemo(
+    () => new Set(Array.isArray(request.schema?.required) ? request.schema.required.map(String) : []),
+    [request],
+  );
+  const answer = properties.answer;
+  // Pending Composer questions created before the opt-in used this exact shape.
+  const legacyQuestion = request.workflow_id === "builtin-composer-runtime"
+    && request.step_id === "agent"
+    && Object.keys(properties).length === 1
+    && required.size === 1 && required.has("answer")
+    && request.schema.additionalProperties === false
+    && answer?.title === (request.message || "Ответ");
+  const customAnswer = request.kind === "input" && !request.sensitive
+    && answer?.type === "string" && Array.isArray(answer.enum) && answer.enum.length > 0
+    && (answer["x-elira-allow-custom"] === true || legacyQuestion);
   const [values, setValues] = useState<Record<string, WorkflowFormValue>>(
-    () => initialValues(request),
+    () => initialValues(properties, customAnswer),
   );
   const [secretRef, setSecretRef] = useState(() => existingSecretRef(request));
   const [secretValue, setSecretValue] = useState("");
@@ -121,11 +143,6 @@ export function WorkflowRequestCard({
   const [recoveryKey, setRecoveryKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const properties = useMemo(() => schemaProperties(request), [request]);
-  const required = useMemo(
-    () => new Set(Array.isArray(request.schema?.required) ? request.schema.required.map(String) : []),
-    [request],
-  );
   const needsReconciliation = request.status === "needs_reconciliation";
   const { Icon, title, className } = requestPresentation(request.kind);
 
@@ -269,18 +286,23 @@ export function WorkflowRequestCard({
         <div className="mt-3 flex flex-col gap-2">
           {Object.entries(properties).map(([name, property]) => (
             <label key={name} className="flex flex-col gap-1 text-[11.5px] text-t2">
-              <span>{property.title || name}{required.has(name) ? " *" : ""}</span>
+              {customAnswer && name === "answer"
+                ? <span>Готовые варианты</span>
+                : <span>{property.title || name}{required.has(name) ? " *" : ""}</span>}
               {Array.isArray(property.enum) && property.enum.length > 0 ? (
                 <select
-                  name={name}
-                  value={String(values[name] ?? "")}
-                  onChange={(event) => setValues((current) => ({
-                    ...current,
-                    [name]: event.target.value,
-                  }))}
+                  name={customAnswer && name === "answer" ? undefined : name}
+                  value={customAnswer && name === "answer" ? "" : String(values[name] ?? "")}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    setValues((current) => ({ ...current, [name]: value }));
+                  }}
+                  disabled={busy}
                   className="rounded-lg border border-line bg-bg px-2.5 py-2 text-[12px] text-tx outline-none focus:border-acl"
                 >
-                  {!required.has(name) && <option value="">—</option>}
+                  {customAnswer && name === "answer"
+                    ? <option value="" disabled>Выберите вариант</option>
+                    : !required.has(name) && <option value="">—</option>}
                   {property.enum.map((option) => (
                     <option key={String(option)} value={String(option)}>{String(option)}</option>
                   ))}
@@ -313,10 +335,26 @@ export function WorkflowRequestCard({
               {property.description && <span className="text-[10.5px] text-mut">{property.description}</span>}
             </label>
           ))}
+          {customAnswer && (
+            <label className="flex flex-col gap-1 text-[11.5px] text-t2">
+              <span>Свой ответ</span>
+              <textarea
+                name="answer"
+                rows={2}
+                value={String(values.answer ?? "")}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setValues((current) => ({ ...current, answer: value }));
+                }}
+                disabled={busy}
+                className="rounded-lg border border-line bg-bg px-2.5 py-2 text-[12px] text-tx outline-none focus:border-acl"
+              />
+            </label>
+          )}
           <button
             type="button"
             onClick={submitInput}
-            disabled={busy}
+            disabled={busy || (customAnswer && !String(values.answer ?? "").trim())}
             className="mt-1 rounded-lg bg-ac px-3 py-2 text-[12px] font-medium text-[#14151b] disabled:opacity-50"
           >
             {busy ? "Продолжаю…" : needsReconciliation ? "Я проверил — повторить шаг" : "Продолжить workflow"}
