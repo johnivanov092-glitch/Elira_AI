@@ -14,7 +14,8 @@ import { isLocalApiAssetUrl } from "../api/apiUtils";
 import { displayHostname } from "../ui/urlDisplay";
 import { DownloadLink } from "./DownloadLink";
 import { ExternalBrowserLink } from "./ExternalLink";
-import { isSourceLabel, sourceKey, type SourceNumbers } from "./sourceFootnotes";
+import { codeAgentFaviconUrl } from "../api/codeAgent";
+import { isSourceLabel, sourceHost } from "./sourceLinks";
 
 type InlinePattern = {
   re: RegExp;
@@ -34,19 +35,30 @@ type MarkdownRendererProps = {
   content?: unknown;
   citations?: SourceCitation[];
   apiTransport?: ApiTransport;
-  /** Numbers of the answer's cited pages: their code-made links render as small footnote marks. */
-  sourceNumbers?: SourceNumbers;
 };
 
 const CitationContext = createContext<SourceCitation[] | undefined>(undefined);
 const AssetTransportContext = createContext<ApiTransport | undefined>(undefined);
-const SourceNumbersContext = createContext<SourceNumbers | undefined>(undefined);
 
-// A link the backend made for a read page ("[host, date](url)") is a footnote mark; any other link stays a link.
+// A link the backend made for a read page ("[host, date](url)") shows the site's icon (a globe when the
+// site has none) with the site and date on hover (owner 2026-12-02); any other link stays a link.
+function SourceIcon({ url, label }: { url: string; label: string }) {
+  const transport = useContext(AssetTransportContext);
+  const [failed, setFailed] = useState(false);
+  return (
+    <ExternalBrowserLink href={url} className="md-source-icon" title={`${label}
+${url}`} aria-label={`Источник: ${label}`}
+      data-source-host={sourceHost(url)}>
+      {failed
+        ? <Globe size={12} aria-hidden="true" />
+        : <img src={codeAgentFaviconUrl(url, transport)} alt="" width={12} height={12} loading="lazy" decoding="async" onError={() => setFailed(true)} />}
+    </ExternalBrowserLink>
+  );
+}
+
 function WebLink({ url, label }: { url: string; label: string }) {
-  const footnote = useContext(SourceNumbersContext)?.get(sourceKey(url));
-  if (!footnote || !isSourceLabel(label, url)) return <ExternalBrowserLink href={url} className="md-link">{label}</ExternalBrowserLink>;
-  return <sup className="md-source-ref"><ExternalBrowserLink href={url} title={footnote.label} aria-label={`Источник ${footnote.n}: ${footnote.label}`}>{footnote.n}</ExternalBrowserLink></sup>;
+  if (isSourceLabel(label, url)) return <SourceIcon url={url} label={label} />;
+  return <ExternalBrowserLink href={url} className="md-link">{label}</ExternalBrowserLink>;
 }
 
 function ApiImage({ url, alt }: { url: string; alt: string }) {
@@ -329,7 +341,7 @@ function parseTableAlign(sepLine: string): (("left" | "center" | "right") | null
 }
 
 // ─── Главный компонент (React.memo) ────────────────────────────
-function MarkdownRendererInner({ content, citations, apiTransport, sourceNumbers }: MarkdownRendererProps) {
+function MarkdownRendererInner({ content, citations, apiTransport }: MarkdownRendererProps) {
   if (!content) return null;
 
   const text = normalizeStructuredMarkdown(stripOuterCodeFence(String(content)));
@@ -462,7 +474,7 @@ function MarkdownRendererInner({ content, citations, apiTransport, sourceNumbers
     }
   }
 
-  return <AssetTransportContext.Provider value={apiTransport}><CitationContext.Provider value={citations}><SourceNumbersContext.Provider value={sourceNumbers}><div className="md-root">{elements}</div></SourceNumbersContext.Provider></CitationContext.Provider></AssetTransportContext.Provider>;
+  return <AssetTransportContext.Provider value={apiTransport}><CitationContext.Provider value={citations}><div className="md-root">{elements}</div></CitationContext.Provider></AssetTransportContext.Provider>;
 }
 
 export default React.memo(MarkdownRendererInner);

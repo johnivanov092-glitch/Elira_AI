@@ -144,20 +144,31 @@
   border-bottom-color: #7cacf8;
 }
 
-/* Footnote mark of a cited web page (owner 2026-12-01); the source is listed once under the answer. */
-.md-source-ref {
-  margin-left: 1px;
-  font-size: 0.72em;
-  line-height: 0;
-}
-.md-source-ref a {
-  padding: 0 2px;
-  border-radius: 4px;
-  color: var(--color-ac);
+/* Icon of a cited web page (owner 2026-12-02): the site's favicon, a globe when it has none. */
+.md-source-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: 3px;
+  vertical-align: -3px;
+  border: 1px solid var(--color-line);
+  border-radius: 9999px;
+  background: var(--color-surface);
+  color: var(--color-t2);
   text-decoration: none;
+  transition: border-color 0.15s, background 0.15s;
 }
-.md-source-ref a:hover {
+.md-source-icon:hover {
+  border-color: var(--color-acl);
   background: var(--color-acs);
+  color: var(--color-ac);
+}
+.md-source-icon img {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
 }
 
 /* Кнопка скачивания */

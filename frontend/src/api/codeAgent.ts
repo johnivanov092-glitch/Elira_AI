@@ -43,8 +43,8 @@ export async function sendCodeAgentInput(runId: string, sessionId: string, reque
 
 /** Proxied favicon URL for a source origin. The endpoint literal lives here in
  *  the api layer (not in components) per the smoke-contract guard. */
-export function codeAgentFaviconUrl(url: string): string {
-  return buildApiUrl(`/api/code-agent/favicon?url=${encodeURIComponent(url)}`);
+export function codeAgentFaviconUrl(url: string, transport?: ApiTransport): string {
+  return buildApiUrl(`/api/code-agent/favicon?url=${encodeURIComponent(url)}`, transport);
 }
 
 /** Authenticated Runtime-owned proxy for a search-supplied answer image. */
