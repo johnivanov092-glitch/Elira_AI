@@ -90,6 +90,11 @@ def test_status_report_goes_to_work_activity_not_the_answer(tmp_path):
      "Ответ.", "**Сделано:** файл создан\n**Проверено:**\n- тест прошёл\n- сборка прошла\n✅ Осталось: ничего"),
     ("Сделано: прочитала.\nОсталось: ничего.\n\n---\n\n# Отчёт\nТекст.", "# Отчёт\nТекст.",
      "Сделано: прочитала.\nОсталось: ничего."),
+    # 01.12.2026 price answer: the combined heading stayed at the end of the answer.
+    ("Итог: цена 2 284 700 ₸.\n\nСделано / Проверено / Осталось:\n- Сделано: собрала цены.\n- Проверено: asbis.kz.\n- Осталось: Ozon.",
+     "Итог: цена 2 284 700 ₸.",
+     "Сделано / Проверено / Осталось:\n- Сделано: собрала цены.\n- Проверено: asbis.kz.\n- Осталось: Ozon."),
+    ("Ответ.\n\n**Сделано и проверено:**\n- файл прочитан", "Ответ.", "**Сделано и проверено:**\n- файл прочитан"),
 ])
 def test_split_status_report_takes_the_edge_block(text, answer, report):
     assert split_status_report(text) == (answer, report)

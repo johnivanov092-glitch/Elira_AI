@@ -96,7 +96,11 @@ def _strip_think_blocks(text: str) -> str:
 # after tools is shown in the work activity, not in the answer. Only a block at the
 # start or the end of the answer counts; an answer that is nothing but the report
 # stays the answer.
-_STATUS_LINE = re.compile(r"^\s*\W{0,6}?(?:Сделано|Проверено|Осталось)\**\s*:", re.IGNORECASE)
+# A combined heading ("Сделано / Проверено / Осталось:", 01.12.2026 price answer) opens the block too;
+# before, its items left for the activity and the bare heading stayed at the end of the answer.
+_STATUS_WORD = r"(?:Сделано|Проверено|Осталось)"
+_STATUS_LINE = re.compile(r"^\s*\W{0,6}?" + _STATUS_WORD + r"(?:\s*(?:/|,|\||и)\s*" + _STATUS_WORD + r")*\**\s*:",
+                          re.IGNORECASE)
 _STATUS_ITEM = re.compile(r"^\s*(?:[-*•–]|\d+[.)])\s+")
 _RULE_LINE = re.compile(r"\s*([-*_])\1{2,}\s*")
 
