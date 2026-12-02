@@ -406,6 +406,11 @@ class McpClient:
         self._audit("mcp.prompts.get", {"name": clean_name, "count": len(messages), "truncated": truncated})
         return out
 
+    @property
+    def cwd(self) -> Optional[str]:
+        """The server's working folder: relative paths in its results start here."""
+        return self._cwd
+
     def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Invoke `tools/call` and return the server's result dict
         (the part inside the JSON-RPC `result` envelope, NOT the

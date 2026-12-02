@@ -32,6 +32,7 @@ import json
 import logging
 import re
 from collections.abc import Collection
+from pathlib import Path
 from typing import Any
 
 from app.application.agent_kernel.impact_policy import tool_call_is_change
@@ -301,6 +302,40 @@ def _describe_inline_image(chunk: dict[str, Any], image_index: int) -> str:
     return f"MCP image description:\n{description}"
 
 
+# A server names the files it saved relative to ITS working folder (Playwright:
+# "[Screenshot](./poster.png)", saved in data/mcp/playwright). The model read that as the
+# chat folder: on 2026-12-02 resource_publish failed twice and Elira searched the whole
+# disk for the screenshots. The real place of each such file goes into the result.
+_RELATIVE_FILE_RE = re.compile(r"(?<![\w.:/\\-])\.{1,2}[\\/][^\s()\[\]'\"`<>|*?#]+")
+_SERVER_FILES_LIMIT = 8
+
+
+def _server_saved_files(text: str, cwd: str | None) -> str:
+    """A note with the full path of every existing file the text names relative to cwd."""
+    if not text or not isinstance(cwd, str) or not cwd:  # an HTTP server has no local folder
+        return ""
+    base = Path(cwd).resolve()
+    found: list[tuple[str, str]] = []
+    for match in _RELATIVE_FILE_RE.finditer(text):
+        token = match.group(0).rstrip(".,;:")
+        try:
+            path = (base / token).resolve()
+            if not path.is_relative_to(base) or not path.is_file():
+                continue
+        except (OSError, ValueError):
+            continue
+        if any(seen == str(path) for _, seen in found):
+            continue
+        found.append((token, str(path)))
+        if len(found) >= _SERVER_FILES_LIMIT:
+            break
+    if not found:
+        return ""
+    lines = "\n".join(f"- {token} = {path}" for token, path in found)
+    return ("Files saved by the MCP server (the relative paths above are in the server's "
+            f"folder, not the chat folder):\n{lines}")
+
+
 def _flatten_mcp_result(result: dict[str, Any], *, tool_name: str = "tools/call") -> dict[str, Any]:
     """Keep bounded tool data visible to the model alongside legacy content."""
     is_error = bool(result.get("isError"))
@@ -469,6 +504,9 @@ class McpToolProvider:
         finally:
             unregister_run_cancel_callback(cancel_token)
         meta = _flatten_mcp_result(raw_result, tool_name=tool_name)
+        saved = _server_saved_files(str(meta.get("text") or ""), getattr(client, "cwd", None))
+        if saved:
+            meta["text"] = f"{meta.get('text', '')}\n{saved}".lstrip("\n")
         if backup_warning:
             meta["text"] = f"{backup_warning}\n{meta.get('text', '')}".rstrip()
         meta["mcp_server"] = self._server_id

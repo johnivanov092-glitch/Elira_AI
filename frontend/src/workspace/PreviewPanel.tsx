@@ -6,6 +6,7 @@ import { getAdvancedProjectTree, readAdvancedProjectFile } from "../api/project"
 import { buildApiUrl } from "../api/client";
 import { cn } from "../ui/cn";
 import { lineDiff, type Artifacts } from "./artifacts";
+import { IMAGE_NAME_RE } from "./PublishedImages";
 // xterm is large: the Console tab loads it on first open, not with the app.
 const TerminalPane = lazy(() => import("./TerminalPane").then((module) => ({ default: module.TerminalPane })));
 
@@ -183,6 +184,21 @@ export function PreviewPanel({ artifacts, project, onClose }: { artifacts: Artif
                 onLoad={() => setPreviewLoading(false)}
                 className="h-full w-full border-0 bg-white"
               />
+            </div>
+          ) : selectedDownload && IMAGE_NAME_RE.test(selectedDownload.name) ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 p-4" data-preview-image>
+              <img
+                src={buildApiUrl(selectedDownload.url)}
+                alt={selectedDownload.name}
+                className="max-h-[calc(100%-3rem)] max-w-full rounded-lg border border-line object-contain"
+              />
+              <DownloadLink
+                url={selectedDownload.url}
+                name={selectedDownload.name}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-acl bg-acs px-3 py-1.5 text-[11.5px] font-medium text-ac hover:bg-hover"
+              >
+                <Download size={13} /> Скачать
+              </DownloadLink>
             </div>
           ) : selectedDownload ? (
             <div className="grid h-full place-items-center px-5 text-center">

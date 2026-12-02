@@ -3,6 +3,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import MarkdownRenderer, { SourceCitationLink } from "../components/MarkdownRenderer";
 import { DownloadLink } from "../components/DownloadLink";
 import { AnswerMediaGallery } from "./AnswerMediaGallery";
+import { PublishedImages } from "./PublishedImages";
 import { ToolActivity } from "./ToolCallGroup";
 import type { AnswerMediaItem, SourceCitation, CompletionStatus, CriterionState } from "../api/codeAgent";
 import type { ApiTransport } from "../api/client";
@@ -149,6 +150,8 @@ export const AgentTurnView = memo(function AgentTurnView({ turn, onResume, apiTr
       {!turn.running && turn.answerStatus === "needs_input" && (
         <div className="mt-2 text-[11.5px] text-mut">Статус: нужен ответ пользователя</div>
       )}
+
+      {!turn.running && <PublishedImages downloads={downloads} apiTransport={apiTransport} />}
 
       {!turn.running && (turn.text || downloads.length > 0) && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
