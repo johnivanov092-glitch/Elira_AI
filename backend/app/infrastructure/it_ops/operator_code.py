@@ -39,12 +39,19 @@ def _run(args: list[str], timeout: int = 15) -> subprocess.CompletedProcess[str]
         return None
 
 
+# A file changed this close to a scan may be rewritten with the same size inside one tick of the
+# Windows file clock; its size and mtime then prove nothing ("racy" entries, as git calls them).
+_RACY_NS = 2_000_000_000
+
+
 class CodeFingerprint:
-    """Content hash of the backend code; a file is re-read only when its size or mtime changed."""
+    """Content hash of the backend code; a file is re-read only when its size or mtime changed,
+    or when it was modified within _RACY_NS of the scan that cached it."""
 
     def __init__(self, root: Path = _ROOT) -> None:
         self.root = root
         self._seen: dict[str, tuple[int, int, str]] = {}
+        self._scanned_ns = 0
 
     def files(self) -> list[Path]:
         found = [path for folder in CODE_DIRS for path in (self.root / folder).rglob("*.py")
@@ -55,12 +62,14 @@ class CodeFingerprint:
     def __call__(self) -> str:
         digest = hashlib.sha256()
         seen: dict[str, tuple[int, int, str]] = {}
+        settled_before = self._scanned_ns - _RACY_NS
+        self._scanned_ns = time.time_ns()
         for path in self.files():
             name = path.relative_to(self.root).as_posix()
             try:
                 stat = path.stat()
                 cached = self._seen.get(name)
-                if cached and cached[:2] == (stat.st_size, stat.st_mtime_ns):
+                if cached and cached[:2] == (stat.st_size, stat.st_mtime_ns) and stat.st_mtime_ns < settled_before:
                     content = cached[2]
                 else:
                     content = hashlib.sha256(path.read_bytes()).hexdigest()

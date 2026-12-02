@@ -5,6 +5,7 @@ import sqlite3
 
 import pytest
 
+from webskill import context
 from webskill.application.code_agent.tools import _web
 from webskill.application.web_evidence import corpus, receipts, retrieval
 from webskill.infrastructure.web_corpus import store
@@ -71,7 +72,7 @@ def test_partial_extraction_is_labelled_and_source_text_fits_context(document):
     document[3].update(complete=False, text="Extracted page. " * 5000, ocr_required=[2])
     document[2].write_text(json.dumps(document[3]), encoding="utf-8")
     result = fetch(document, max_chars=50000)
-    assert result["ok"] and len(result["text"]) <= 12000
+    assert result["ok"] and len(result["text"]) <= context.WEB_TOOL_RESULT_LLM_LIMIT
     assert "Документ прочитан частично" in result["text"]
     assert result["provenance"]["complete"] is False
     for source in result["sources"]:

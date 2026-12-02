@@ -36,6 +36,21 @@ def test_fingerprint_follows_content_not_timestamps_or_caches(tmp_path):
     assert fingerprint() != first
 
 
+def test_fingerprint_sees_a_same_size_rewrite_inside_one_clock_tick(tmp_path):
+    # Windows keeps mtime in ~15 ms ticks: two same-size writes may share it (flaky before 2026-12-02).
+    root = tree(tmp_path)
+    module = root / "backend/app/pkg/module.py"
+    fingerprint = oc.CodeFingerprint(root)
+    first = fingerprint()
+    stamp = module.stat().st_mtime_ns
+    module.write_text("VALUE = 9\n", encoding="utf-8")
+    os.utime(module, ns=(stamp, stamp))
+    assert fingerprint() != first
+    module.write_text("VALUE = 1\n", encoding="utf-8")
+    os.utime(module, ns=(stamp, stamp))
+    assert fingerprint() == first
+
+
 @pytest.fixture
 def code(tmp_path, monkeypatch):
     root = tree(tmp_path / "repo")
