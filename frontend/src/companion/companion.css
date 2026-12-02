@@ -37,10 +37,20 @@ html.companion-page, html.companion-page body, html.companion-page #root {
   background: rgba(250,248,255,.97); color: #221b3d; border-radius: 18px; box-shadow: 0 0 0 2px rgba(168,85,247,.6), 0 0 26px rgba(168,85,247,.4);
   animation: cmp-pop .25s ease-out; }
 .cmp-bubble, .cmp-input, .cmp-thought { z-index: 2; }
-.cmp-text { margin: 0; font-size: 13.5px; line-height: 1.55; padding-right: 18px; }
+.cmp-text { margin: 0; font-size: 13.5px; line-height: 1.55; padding-right: 4px; }
 .cmp-text p { margin: 0 0 6px; }
+/* «Новый разговор» and X: their own row, above the thread and its scrollbar. */
+.cmp-head { display: flex; justify-content: flex-end; gap: 2px; margin: -8px -6px 4px 0; flex-shrink: 0; }
+.cmp-head .cmp-icon { color: #4a4266 !important; }
+.cmp-head .cmp-icon:hover:not(:disabled) { color: #7c3aed !important; background: rgba(124,58,237,.1); }
 /* Conversation inside the bubble: the last exchanges, newest at the bottom. */
-.cmp-thread { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; padding-right: 14px; }
+.cmp-thread { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; padding-right: 8px; }
+/* A thin grey scrollbar without arrows; darker under the mouse. */
+.cmp-bubble ::-webkit-scrollbar { width: 6px; height: 6px; }
+.cmp-bubble ::-webkit-scrollbar-track, .cmp-bubble ::-webkit-scrollbar-corner { background: transparent; }
+.cmp-bubble ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.cmp-bubble ::-webkit-scrollbar-thumb { background: rgba(38,34,52,.2); border-radius: 3px; }
+.cmp-bubble ::-webkit-scrollbar-thumb:hover { background: rgba(38,34,52,.45); }
 .cmp-q { align-self: flex-end; max-width: 86%; margin: 0; padding: 5px 10px; border-radius: 12px 12px 4px 12px; font-size: 12.5px; line-height: 1.45;
   background: rgba(124,58,237,.10); color: #4c1d95; }
 .cmp-progress { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 12.5px; color: #6b628f; }
@@ -54,7 +64,6 @@ html.companion-page, html.companion-page body, html.companion-page #root {
 .cmp-bubble .cmp-text a { color: #7c3aed !important; }
 .cmp-bubble .cmp-text code { color: #4c1d95 !important; background: rgba(76,29,149,.08) !important; }
 .cmp-bubble .cmp-text pre { background: rgba(76,29,149,.06) !important; }
-.cmp-close { position: absolute; top: 6px; right: 6px; color: #6b628f !important; }
 .cmp-caret { display: inline-block; width: 7px; height: 14px; margin-left: 2px; vertical-align: -2px; background: var(--cmp-violet); animation: cmp-blink 1s steps(1) infinite; }
 .cmp-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .cmp-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px !important; padding: 4px 9px; border-radius: 999px;

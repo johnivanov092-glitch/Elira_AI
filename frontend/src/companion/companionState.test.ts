@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunSnapshot } from "../workspace/backgroundRuns";
 import type { AgentTurnData, Turn } from "../workspace/types";
-import { THREAD_LIMIT, deriveState, noticeFor, runBusy, speakingMs, stepNote, threadOf } from "./companionState";
+import { THREAD_LIMIT, companionTitle, deriveState, noticeFor, runBusy, speakingMs, stepNote, threadOf } from "./companionState";
 
 const agent = (id: string, patch: Partial<AgentTurnData> = {}): AgentTurnData => ({
   kind: "agent", id, toolCalls: [], text: "", running: false, ...patch,
@@ -85,5 +85,14 @@ describe("companion state", () => {
       .toContain("Остановка не подтверждена: process 7312 is still alive");
     expect(noticeFor(agent("a", { runControlState: "stopped" }))).toBe("Остановлено.");
     expect(runBusy({ ...failed, runControlState: "stopped", cancelError: null })).toBe(false);
+  });
+});
+
+describe("companionTitle", () => {
+  it("names a companion chat by its first question, shortened, so chats tell apart", () => {
+    expect(companionTitle([])).toBe("Компаньон");
+    expect(companionTitle([agent("a1"), { kind: "user", id: "u1", text: "  что\nна   экране? " } as Turn])).toBe("Компаньон: что на экране?");
+    const long = "а".repeat(60);
+    expect(companionTitle([{ kind: "user", id: "u1", text: long } as Turn])).toBe(`Компаньон: ${"а".repeat(39)}…`);
   });
 });

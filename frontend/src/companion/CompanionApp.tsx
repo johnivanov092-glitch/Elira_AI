@@ -2,9 +2,10 @@
 // (John 2026-11-30: only the round companion, the full-body figure is gone). A click opens a
 // question box, Ctrl+Shift+E (or the eye button) explains the window the user is looking at.
 // The bubble keeps the last exchanges with a reply box, so the conversation goes on; everything
-// runs in the same agent, in its own chat «Компаньон».
+// runs in the same agent, in its own chat «Компаньон: <первый вопрос>». «Новый разговор» starts
+// another such chat (John 2026-12-02); earlier ones stay in the main window's chat list.
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { Copy, Eye, Image as ImageIcon, Loader2, MessageSquare, ScanEye, Send, Square, Volume2, X } from "lucide-react";
+import { Copy, Eye, Image as ImageIcon, Loader2, MessageSquare, MessageSquarePlus, ScanEye, Send, Square, Volume2, X } from "lucide-react";
 import MarkdownRenderer from "../components/MarkdownRenderer";
 import { createCodeSession, getCodeSession, patchCodeSession, type ReasoningEffort } from "../api/codeAgent";
 import { uploadResource, type ResourceAttachment } from "../api/resources";
@@ -15,12 +16,11 @@ import { pastedFiles } from "../workspace/pastedFiles";
 import { isAcceptedAnswer } from "../workspace/answerLifecycle";
 import { speak, stop as stopSpeech } from "../workspace/voice";
 import { EliraMark } from "../ui/EliraMark";
-import { deriveState, lastAgentTurn, noticeFor, runBusy, speakingMs, stepNote, threadOf, type CompanionState } from "./companionState";
+import { COMPANION_TITLE as TITLE, companionTitle, deriveState, lastAgentTurn, noticeFor, runBusy, speakingMs, stepNote, threadOf, type CompanionState } from "./companionState";
 import { captureScreen, inTauri, onExplainScreen, openMainChat, pngFile, setHitRegions, startWindowDrag, type HitRegion } from "./tauriBridge";
 import "./companion.css";
 
 const SESSION_KEY = "elira.companion.sessionId";
-const TITLE = "Компаньон";
 
 const LABEL: Record<CompanionState, string> = {
   idle: "На связи",
@@ -92,7 +92,7 @@ export default function CompanionApp() {
     bg.setPersist(id, (snap) => {
       if (!snap.turns.some((turn) => turn.kind === "user")) return;
       void patchCodeSession(id, {
-        title: TITLE, turns: serializeTurns(snap.turns), contextState: snap.contextState, taskLedger: snap.taskLedger,
+        title: companionTitle(snap.turns), turns: serializeTurns(snap.turns), contextState: snap.contextState, taskLedger: snap.taskLedger,
       }).catch(() => { /* backend restarting: the next answer saves again */ });
     });
   }, []);
@@ -289,6 +289,24 @@ export default function CompanionApp() {
       requestAnimationFrame(() => replyRef.current?.focus());
     } else if (!running) setInputOpen((open) => !open);
   };
+  /** A clean bubble; the next question creates a new chat. The current chat stays as it is. */
+  const newConversation = () => {
+    if (running || capturing) return;
+    stopSpeech();
+    setAloud(false);
+    setSpeaking(null);
+    spokenRef.current = null;
+    sessionRef.current = null;
+    setSessionId(null);
+    setSnapshot(null);
+    try { localStorage.removeItem(SESSION_KEY); } catch { /* private mode */ }
+    setHidden(new Set());
+    setStaged([]);
+    setReply("");
+    setLocalNotice(null);
+    setBubbleDismissed(false);
+    setInputOpen(true);
+  };
   const stopRun = () => {
     if (!sessionId) return;
     stopSpeech();
@@ -349,7 +367,15 @@ export default function CompanionApp() {
     <div className={`cmp-root cmp--${state}`} ref={rootRef}>
       {bubble ? (
         <div className="cmp-bubble" data-hit="bubble">
-          <button type="button" className="cmp-icon cmp-close" onClick={closeBubble} aria-label="Закрыть мини-чат"><X size={14} /></button>
+          {/* Own row above the thread: the scrollbar can no longer cover the X. */}
+          <div className="cmp-head">
+            <button type="button" className="cmp-icon" onClick={newConversation} disabled={running || capturing}
+              aria-label="Новый разговор"
+              title={running ? "Новый разговор — после ответа или остановки задачи" : "Новый разговор (этот останется в списке чатов)"}>
+              <MessageSquarePlus size={15} />
+            </button>
+            <button type="button" className="cmp-icon" onClick={closeBubble} aria-label="Закрыть мини-чат" title="Закрыть (Esc)"><X size={15} /></button>
+          </div>
           <div className="cmp-thread" ref={threadRef}>
             {thread.map((item) => item.role === "user" ? (
               <p key={item.id} className="cmp-q">{item.text}</p>

@@ -317,4 +317,41 @@ describe("companion mini-chat interactions", () => {
     expect(bg.getSnapshot(sessionId).runControlState).toBe("stopped");
     expect(container.querySelector(".cmp-bubble")).toBeNull();
   });
+
+  it("starts a new conversation in a new chat and leaves the previous chat as it was", async () => {
+    const handler = await ask("Первый разговор");
+    // A running task keeps its conversation: no new one until it answers or is stopped.
+    expect(button("Новый разговор").disabled).toBe(true);
+    await act(async () => {
+      handler.onEvent?.({ type: "final_response", step: 1, text: "Ответ первого", citations: [] });
+      handler.onEvent?.({ type: "done", ok: true, run_id: handler.runId!, steps: 1, stop_reason: "answer", error: null });
+    });
+    expect(fake.patch).toHaveBeenCalledWith(sessionId, expect.objectContaining({ title: "Компаньон: Первый разговор" }));
+    const first = sessionId;
+    const savedFirst = () => fake.patch.mock.calls.filter(([id]) => id === first).at(-1)?.[1] as { turns: unknown[] };
+    const saved = savedFirst();
+    expect(saved.turns).toHaveLength(2);
+
+    await click(button("Новый разговор"));
+    expect(container.querySelector(".cmp-bubble")).toBeNull();
+    expect(localStorage.getItem("elira.companion.sessionId")).toBeNull();
+    const input = container.querySelector<HTMLInputElement>(".cmp-input input")!;
+    const second = `companion-${crypto.randomUUID()}`;
+    fake.create.mockResolvedValueOnce({ id: second });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Второй разговор");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+
+    expect(fake.create).toHaveBeenCalledTimes(2);
+    expect(fake.handlers.at(-1)!.sessionId).toBe(second);
+    expect(localStorage.getItem("elira.companion.sessionId")).toBe(second);
+    // The previous chat keeps what it saved: nothing rewrites or empties it.
+    expect(savedFirst()).toBe(saved);
+    const bubble = container.querySelector(".cmp-bubble")?.textContent ?? "";
+    expect(bubble).toContain("Второй разговор");
+    expect(bubble).not.toContain("Ответ первого");
+    await bg.stop(second);
+  });
 });

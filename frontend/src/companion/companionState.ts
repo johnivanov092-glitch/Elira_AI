@@ -17,6 +17,15 @@ export interface ThreadItem {
   notice: string | null;
 }
 
+export const COMPANION_TITLE = "Компаньон";
+
+/** «Компаньон: <first question>», so separate companion chats tell apart in the chat list. */
+export function companionTitle(turns: readonly { kind: string; text?: string }[]): string {
+  const first = turns.find((turn) => turn.kind === "user")?.text?.replace(/\s+/g, " ").trim();
+  if (!first) return COMPANION_TITLE;
+  return `${COMPANION_TITLE}: ${first.length > 40 ? `${first.slice(0, 39)}…` : first}`;
+}
+
 /** The last exchanges in the bubble; older ones stay in the chat. */
 export const THREAD_LIMIT = 6;
 
