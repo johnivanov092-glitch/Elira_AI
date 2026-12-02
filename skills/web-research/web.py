@@ -34,7 +34,7 @@ def parser() -> argparse.ArgumentParser:
     search.add_argument('--question', default='')
     fetch = sub.add_parser('fetch')
     fetch.add_argument('--url', action='append', required=True)
-    fetch.add_argument('--max-chars', type=int, default=8000)
+    fetch.add_argument('--max-chars', type=int, default=context.WEB_FETCH_PAGE_CHARS)
     fetch.add_argument('--find', default='')
     fetch.add_argument('--mode', choices=['quick', 'deep'], default=None)
     fetch.add_argument('--store', action='store_true')

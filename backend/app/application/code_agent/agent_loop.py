@@ -170,6 +170,8 @@ def _run_owned_servers(run_id: str) -> list[dict]:
 from app.application.code_agent.loop_helpers import (  # noqa: F401
     ContextBudgetError,
     TOOL_RESULT_LLM_LIMIT,
+    WEB_RESULT_TOOLS,
+    WEB_TOOL_RESULT_LLM_LIMIT,
     _ASK_USER_SCHEMA,
     _WORKFLOW_REQUEST_SCHEMA,
     _fact_from_tool,
@@ -1690,7 +1692,7 @@ def _stream_code_agent_core(
                 # LLM. Without this, a single huge `run_bash` or `read_file`
                 # could blow out `num_ctx` and start eating the system
                 # prompt off the front of the context.
-                result_limit = TOOL_RESULT_LLM_LIMIT
+                result_limit = WEB_TOOL_RESULT_LLM_LIMIT if name in WEB_RESULT_TOOLS else TOOL_RESULT_LLM_LIMIT
                 # A page is already bounded, contiguous and versioned. Preserve
                 # it in full; truncating its middle would invalidate its cursor.
                 _tool_content = (_page_text if _read_page is not None

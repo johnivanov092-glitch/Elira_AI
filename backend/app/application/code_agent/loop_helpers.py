@@ -40,6 +40,11 @@ def _truncate(text: str, limit: int = 4000) -> str:
 # call, leaving room for several tool calls per turn plus the model's
 # own reasoning.
 TOOL_RESULT_LLM_LIMIT = 12000
+# Web reading results (web_search, web_fetch) are already fitted by the web skill to its own
+# WEB_TOOL_RESULT_LLM_LIMIT; cutting them again at 12000 dropped the middle of long pages. Owner
+# 2026-12-02: with the 1M window the web gets 40000 (a cinema listing of 34 films showed 4).
+WEB_TOOL_RESULT_LLM_LIMIT = 40000
+WEB_RESULT_TOOLS = frozenset({"web_search", "web_fetch"})
 
 
 def _truncate_for_llm(text: str, limit: int = TOOL_RESULT_LLM_LIMIT) -> str:

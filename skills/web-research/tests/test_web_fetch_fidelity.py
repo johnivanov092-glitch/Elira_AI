@@ -89,7 +89,8 @@ def test_find_preserves_context_offsets_and_never_fakes_a_missing_match(monkeypa
     monkeypatch.setattr("webskill.infrastructure.search.web_runtime._get_page_response", lambda *a, **k: _response(text, headers={"Content-Type": "text/plain"}))
     result = _web.tool_web_fetch(url="https://example.org/reference.txt", find=phrase, max_chars=50000)
     assert result["ok"] is found
-    assert len(result["text"]) <= 12000
+    from webskill.context import WEB_TOOL_RESULT_LLM_LIMIT
+    assert len(result["text"]) <= WEB_TOOL_RESULT_LLM_LIMIT
     if found:
         assert "Treatment is NOT\nrecommended" in result["text"]
         for source in result["sources"]:

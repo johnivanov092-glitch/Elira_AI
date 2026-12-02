@@ -11,7 +11,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from typing import Any
 
-from webskill.context import BROWSER_CHANGE_ACTIONS
+from webskill.context import BROWSER_CHANGE_ACTIONS, WEB_FETCH_PAGE_CHARS
 from webskill.application.web_evidence.receipts import excerpt_sources, format_source, make_source
 from webskill.core.web_engines import SearchResults, SearchUnavailable, search_warning_text
 from webskill.infrastructure.search.web_runtime import PageFetchResult
@@ -924,7 +924,7 @@ def _fetch_skill_extraction(project_root: Path | None, url: str, extraction_path
                      + text)}
 
 
-def tool_web_fetch(*, url: str = "", urls: Any = None, max_chars: int = 8000,
+def tool_web_fetch(*, url: str = "", urls: Any = None, max_chars: int = WEB_FETCH_PAGE_CHARS,
                    store: bool = False, force_refresh: bool = False, find: str = "",
                    extraction_path: str = "", project_root: Path | None = None) -> dict[str, Any]:
     """Fetch a web page and extract its main readable text (nav/ads/scripts

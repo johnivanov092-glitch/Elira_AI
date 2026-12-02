@@ -6,7 +6,11 @@ import hashlib
 import os
 from pathlib import Path
 
-WEB_TOOL_RESULT_LLM_LIMIT = 12000
+# Owner 2026-12-02 («при контексте 1 лям для веба выделить норм»): 12000 was sized for a 16K window;
+# with Inkling's 1M one reading result may carry 40000 characters (backend WEB_TOOL_RESULT_LLM_LIMIT).
+WEB_TOOL_RESULT_LLM_LIMIT = 40000
+# One page of web_fetch (the tool default and the web.py CLI default the backend relies on): 8000 → 20000.
+WEB_FETCH_PAGE_CHARS = 20000
 BROWSER_CHANGE_ACTIONS = frozenset({'fill', 'select', 'check', 'uncheck', 'click'})
 _CURRENT_RUN_ID = contextvars.ContextVar('skill_run_id', default='')
 _STATE = Path.cwd() / '.web-research'
