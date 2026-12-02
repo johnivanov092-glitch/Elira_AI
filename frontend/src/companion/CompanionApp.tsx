@@ -439,6 +439,11 @@ export default function CompanionApp() {
       setSelection(null);
       return;
     }
+    // A second click on the spark hides the open chat (John 2026-12-02); the conversation is kept.
+    if (bubble) {
+      closeBubble();
+      return;
+    }
     setBubbleDismissed(false);
     if (hasConversation) {
       setInputOpen(false);

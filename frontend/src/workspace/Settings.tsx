@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookMarked, Brain, Cpu, KeyRound, MessageSquare, Palette, Plug, Send, Sparkles, Volume2, X, type LucideIcon } from "lucide-react";
+import { BookMarked, Brain, CircleHelp, Cpu, KeyRound, MessageSquare, Palette, Plug, Send, Sparkles, Volume2, X, type LucideIcon } from "lucide-react";
 import { cn } from "../ui/cn";
 import { ModelSection } from "./settings/ModelSection";
 import { PersonaSection } from "./settings/PersonaSection";
@@ -11,10 +11,11 @@ import { ThemeSection } from "./settings/ThemeSection";
 import { McpSection } from "./settings/McpSection";
 import { TelegramSection } from "./settings/TelegramSection";
 import { VaultSection } from "./settings/VaultSection";
+import { HelpSection } from "./settings/HelpSection";
 
 export type SettingsSection =
   | "model" | "persona" | "memory" | "library" | "chatmemory"
-  | "voice" | "theme" | "mcp" | "telegram" | "vault";
+  | "voice" | "theme" | "mcp" | "telegram" | "vault" | "help";
 
 const NAV: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: "model", label: "Модель", icon: Cpu },
@@ -27,6 +28,7 @@ const NAV: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: "vault", label: "Секреты", icon: KeyRound },
   { id: "voice", label: "Голос", icon: Volume2 },
   { id: "theme", label: "Тема", icon: Palette },
+  { id: "help", label: "Справка", icon: CircleHelp },
 ];
 
 export function Settings({ model, onModel, onClose, project, initialSection }: { model: string; onModel: (m: string) => void; onClose: () => void; project: string; initialSection?: SettingsSection }) {
@@ -66,6 +68,7 @@ export function Settings({ model, onModel, onClose, project, initialSection }: {
           {section === "vault" && <VaultSection />}
           {section === "voice" && <VoiceSection />}
           {section === "theme" && <ThemeSection />}
+          {section === "help" && <HelpSection />}
         </div>
       </div>
     </div>

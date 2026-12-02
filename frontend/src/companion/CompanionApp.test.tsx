@@ -173,6 +173,21 @@ describe("companion mini-chat interactions", () => {
     expect(fake.create).toHaveBeenCalledTimes(1); expect(fake.cancel).not.toHaveBeenCalled();
   });
 
+  it("hides the open chat on a second click of the Spark and shows it again on the next", async () => {
+    const handler = await ask("Покажи и спрячь");
+    await act(async () => {
+      handler.onEvent?.({ type: "final_response", step: 1, text: "Ответ остаётся", citations: [] });
+      handler.onEvent?.({ type: "done", ok: true, run_id: handler.runId!, steps: 1, stop_reason: "answer", error: null });
+    });
+    expect(container.querySelector(".cmp-bubble")).not.toBeNull();
+    await click(button("Элира — мини"));
+    expect(container.querySelector(".cmp-bubble")).toBeNull();
+    expect(container.querySelector(".cmp-input")).toBeNull();
+    await click(button("Элира — мини"));
+    expect(container.querySelector(".cmp-bubble")?.textContent).toContain("Ответ остаётся");
+    expect(fake.cancel).not.toHaveBeenCalled();
+  });
+
   it("stays the round Spark with an old full-view preference or unavailable storage", async () => {
     localStorage.setItem("elira.companion.viewMode", "full");
     await act(async () => { root.unmount(); });

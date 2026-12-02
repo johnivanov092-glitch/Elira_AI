@@ -557,6 +557,16 @@ mod tests {
     }
 
     #[test]
+    fn companion_may_open_links_of_an_answer_in_the_browser() {
+        // Without these the page's openUrl is refused and a click on a link does nothing (John 2026-12-02).
+        let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/companion.json")).unwrap();
+        let permissions = capability["permissions"].as_array().unwrap();
+        for needed in ["opener:allow-open-url", "opener:allow-default-urls"] {
+            assert!(permissions.iter().any(|permission| permission == needed), "{needed} is missing");
+        }
+    }
+
+    #[test]
     fn regions_take_the_mouse_only_inside() {
         let region = Region { x: 10.0, y: 20.0, width: 100.0, height: 50.0 };
         assert!(region.contains(10.0, 20.0) && region.contains(110.0, 70.0));
