@@ -107,6 +107,29 @@ See [TASK_SKILLS.md](TASK_SKILLS.md).
 belong to their skills. `resource_process` currently supports metadata `inspect`
 on `auto`/`local_cpu`; it is not a general document/GPU executor.
 
+### Tool output on its way to the model (owner 2026-12-02)
+
+How much of a tool's output the model sees is set in one place,
+[core/tool_limits.py](../backend/app/core/tool_limits.py): `WEB_RESULT_CHARS` for
+`web_search`/`web_fetch`, `TOOL_RESULT_CHARS` for every other tool. Each cap on the
+way takes its value from there; a new cap must too
+(`backend/tests/test_web_limits_1m.py` fails on a lower one):
+
+| Step | File | Web | Other tools |
+| --- | --- | --- | --- |
+| Skill result (separate process, its own copy) | `skills/web-research/webskill/context.py` | whole call; one page = half | — |
+| Tool output (stdout middle cut + stderr) | `tools/_shell.py` | — | stdout + stderr = the limit |
+| Executor cut by the registry's `max_output_chars` | `tool_registry/builtins.py`, `agent_kernel/executor.py` | the limit | per tool, not below the limit |
+| Agent loop head+tail cut | `code_agent/loop_helpers.py` | the limit | the limit |
+| Answer points checked against the read page | `code_agent/tools/_web.py` (`page_texts`), `web_points.py` | all the model saw | — |
+| Claims checked against file/SSH reads | `code_agent/run_evidence.py` | — | the limit |
+
+On 2026-12-02 the registry still held web results at 16000 while the skill and
+the loop allowed more, so a raise never reached the model. Measure a limit by what
+the model received (`model-history.json`, `context_prepared.breakdown`), not by a
+tool's own output. A list or table numbering («10.», «| 12 |») is layout and is
+not checked as a figure (`web_points._prose`).
+
 ## MCP lifecycle
 
 `data/mcp_servers.json` owns local server configuration. The `mcp` tool and the

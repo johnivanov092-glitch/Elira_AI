@@ -109,7 +109,15 @@ def _support(prose: str, page: str) -> _Support:
                     len(words) >= 3 or bool(numbers) or bool(names))
 
 
+# A list item's number («10.», «3)») and a table's numbering column («| 12 |») are the answer's
+# own layout, not a figure the page must carry (Python 3.13 «Improved Modules», 2026-12-02: the
+# model listed all 51 modules and 19 true points were removed for their item numbers).
+_LIST_NUMBER = re.compile(r"^\s*\d{1,3}[.)]\s+")
+_ROW_NUMBER = re.compile(r"^\s*\|\s*\d{1,3}\s*(?=\|)")
+
+
 def _prose(line: str) -> str:
+    line = _ROW_NUMBER.sub("", _LIST_NUMBER.sub("", line, count=1), count=1)
     return re.sub(r"[*_`#>|]", " ", _LINK.sub(" ", line))
 
 

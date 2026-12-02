@@ -412,3 +412,25 @@ def test_web_state_of_a_run_is_hidden_from_the_projects_git(tmp_path):
     marker.write_bytes(b"*\n# kept\n")
     _web._keep_state_out_of_git(tmp_path)
     assert marker.read_bytes() == b"*\n# kept\n"      # an existing file is left as it is
+
+
+def test_a_list_or_row_number_is_layout_not_a_fact_the_page_must_carry():
+    # 2026-12-02, Python 3.13 «Improved Modules»: the model listed all 51 modules and 19 true
+    # points were removed — «10. ctypes» was checked for the figure 10 on the page.
+    page_url = "https://docs.python.org/3/whatsnew/3.13.html"
+    texts = {page_url: "[1] [fetched: whatsnew] Improved Modules: ctypes, doctest, email. "
+                       "NextIT (Алматы) — 296 146 тенге за поддержку."}
+    listed = "\n".join(f"{number}. {name} [docs]({page_url})" for number, name in
+                       ((10, "ctypes"), (13, "doctest"), (14, "email")))
+    assert point_problems(listed, texts, {}, "перечисли модули", TODAY) == []
+
+    rows = (f"| 12 | NextIT | 296 146 тенге [docs]({page_url}) |\n"
+            f"| 13 | NextIT | 999 999 тенге [docs]({page_url}) |")
+    problems = point_problems(rows, texts, {}, "сравни цены", TODAY)
+    # The numbering column is not checked; a price the page does not carry still is.
+    assert [problem["line"] for problem in problems] == [1]
+    assert "999" in problems[0]["missing"]
+
+    # A figure inside the item itself is a fact as before.
+    figure = f"3. Модулей с изменениями — 2500 [docs]({page_url})"
+    assert [problem["missing"] for problem in point_problems(figure, texts, {}, "сколько", TODAY)] == [["2500"]]
