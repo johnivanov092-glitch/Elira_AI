@@ -11,7 +11,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from typing import Any
 
-from webskill.context import BROWSER_CHANGE_ACTIONS, WEB_FETCH_PAGE_CHARS
+from webskill.context import BROWSER_CHANGE_ACTIONS, WEB_FETCH_PAGE_CHARS, WEB_FETCH_PAGE_MAX
 from webskill.application.web_evidence.receipts import excerpt_sources, format_source, make_source
 from webskill.core.web_engines import SearchResults, SearchUnavailable, search_warning_text
 from webskill.infrastructure.search.web_runtime import PageFetchResult
@@ -30,10 +30,13 @@ _WEB_BATCH_WORKERS = 8    # max concurrent requests
 _WEB_FIND_SCAN_CHARS = 200000
 # Reranked search (John 2026-10-13): with the local reranker on, each query asks
 # SearXNG for more results, the reranker orders them all by the user's question
-# and the model sees the best few — never more than it would have seen before.
-_RERANK_POOL = 10         # results asked per query
-_RERANK_MAX_DOCS = 16     # one rerank call: ~2 s on the server CPU (8 snippets/s)
-_RERANK_KEEP = 8
+# and the model sees the best few. A single query still shows no more than it asked for.
+# Owner 2026-12-02, with the 80000 web budget: the reranker measured ~14 snippets/s
+# (16 → 1.17 s, 32 → 2.35 s; timeout 4 s), so it gets twice the candidates, and a
+# batch keeps 12 best — 8 showed fewer than the engine order without the reranker (10).
+_RERANK_POOL = 16         # results asked per query
+_RERANK_MAX_DOCS = 32     # one rerank call: ~2.4 s on the server CPU
+_RERANK_KEEP = 12
 _READ_EXCERPT_LABEL = "[excerpt; прочитанные фрагменты; соответствие выводов не проверено.]"
 _SEARCH_SNIPPET_LABEL = "    Сниппет: "
 _SEARCH_SNIPPET_START = re.compile(r"^    \[search-snippet:v1[^\n]*\]\n", re.MULTILINE)
@@ -915,7 +918,7 @@ def _fetch_skill_extraction(project_root: Path | None, url: str, extraction_path
     if not result["ok"]:
         return {**result, "text": f"ERROR: {result['error']}", "sources": []}
     page = PageFetchResult(text=result["canonical_text"], final_url=result["final_url"], mime="text/plain")
-    page = _find_page_text(page, find, max(500, min(int(max_chars), 50000)))
+    page = _find_page_text(page, find, max(500, min(int(max_chars), WEB_FETCH_PAGE_MAX)))
     from webskill.context import WEB_TOOL_RESULT_LLM_LIMIT
     text, sources, page = _fit_fetch_receipts(url, page, WEB_TOOL_RESULT_LLM_LIMIT - 300, result)
     return {"ok": page.ok, "sources": sources, "doc_id": result["doc_id"],
@@ -959,7 +962,7 @@ def tool_web_fetch(*, url: str = "", urls: Any = None, max_chars: int = WEB_FETC
             if stored is not None:
                 return stored
             # store unavailable → fall through to the old no-store path (fail-soft)
-    limit = max(500, min(int(max_chars), 50000))
+    limit = max(500, min(int(max_chars), WEB_FETCH_PAGE_MAX))
     from functools import partial
     fetch = partial(_fetch_one, force_refresh=True) if force_refresh else _fetch_one
     scan_limit = _WEB_FIND_SCAN_CHARS if find else limit
@@ -1355,7 +1358,7 @@ def tool_browser(*, url: str, wait_selector: str | None = None, max_chars: int =
     probe = {} if steps or vp else availability.begin(cleaned_url, channel="browser", force=force_refresh)
     if probe.get("blocked"):
         return {"text": probe["blocked"], "ok": False, "error": "source_cooldown"}
-    limit = max(500, min(int(max_chars), 50000))
+    limit = max(500, min(int(max_chars), WEB_FETCH_PAGE_MAX))
     import concurrent.futures
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:

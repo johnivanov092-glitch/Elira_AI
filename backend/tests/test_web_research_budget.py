@@ -514,7 +514,7 @@ def test_eight_url_find_and_cached_repeat_keep_12k_limit_and_all_receipts(monkey
     from webskill.application.code_agent.tools import _web
     from webskill.application.web_evidence.receipts import valid_source
 
-    # The find window must survive a tight batch budget; the 40000 default leaves room for more excerpts.
+    # The find window must survive a tight batch budget; the 80000 default leaves room for more excerpts.
     monkeypatch.setattr(context, "WEB_TOOL_RESULT_LLM_LIMIT", 12000)
     urls = [f"http://localhost/probe/eight_url_cap/{i}.txt" for i in range(8)]
     texts = {url: "Introduction unrelated to the result. " * 1800

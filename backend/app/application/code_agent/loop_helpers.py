@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable
 
 from app.application.projects.scope import project_scope_id
 from app.application.code_agent.history import is_runtime_block, summarize_history
+from app.core.tool_limits import TOOL_RESULT_CHARS, WEB_RESULT_CHARS
 from app.infrastructure.text import truncate_middle
 
 logger = logging.getLogger(__name__)
@@ -32,18 +33,9 @@ def _truncate(text: str, limit: int = 4000) -> str:
     return text[:limit] + "\n[... truncated]"
 
 
-# How much of a tool's text output to send back to the LLM as the
-# 'tool' message on the next turn. Locally we don't pay for tokens, but
-# `num_ctx` is a hard limit — a single 80K-char `pytest -v` dump would
-# eat the entire context and start truncating the system prompt + user
-# task. 12000 chars is ~3000 tokens ≈ 18% of the default 16K context per
-# call, leaving room for several tool calls per turn plus the model's
-# own reasoning.
-TOOL_RESULT_LLM_LIMIT = 12000
-# Web reading results (web_search, web_fetch) are already fitted by the web skill to its own
-# WEB_TOOL_RESULT_LLM_LIMIT; cutting them again at 12000 dropped the middle of long pages. Owner
-# 2026-12-02: with the 1M window the web gets 40000 (a cinema listing of 34 films showed 4).
-WEB_TOOL_RESULT_LLM_LIMIT = 40000
+# How much of a tool's text output goes back to the model: one place, app/core/tool_limits.py.
+TOOL_RESULT_LLM_LIMIT = TOOL_RESULT_CHARS
+WEB_TOOL_RESULT_LLM_LIMIT = WEB_RESULT_CHARS
 WEB_RESULT_TOOLS = frozenset({"web_search", "web_fetch"})
 
 

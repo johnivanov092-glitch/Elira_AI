@@ -21,6 +21,7 @@ from app.application.code_agent.tools._shell import (
     register_run_process, run_was_stopped, unregister_run_process,
 )
 from app.core.skill_modules import skill_root
+from app.core.tool_limits import WEB_RESULT_CHARS
 
 
 _LOOKUP_FLAG = "--lookup"
@@ -428,10 +429,10 @@ def tool_web_fetch(project_root: Path, *, urls: list[str], find: str = "",
         if key in index_blocks:
             block = index_blocks[key]
         elif fetched:
-            # The text the model saw for this page: the answer's points are checked against it.
+            # The text the model saw for this page: the answer's points are checked against all of it.
             for url in page_numbers:
                 if _page_key(url) == key:
-                    page_texts[url] = block[:20000]
+                    page_texts[url] = block[:WEB_RESULT_CHARS]
         blocks.append(block)
     text = (head + "\n\n" if head else "") + separator.join(blocks)
     if page_numbers:

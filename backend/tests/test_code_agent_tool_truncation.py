@@ -41,10 +41,11 @@ class TruncateForLlmTest(unittest.TestCase):
         self.assertEqual(_truncate_for_llm(text), text)
 
     def test_oversized_text_keeps_head_and_tail(self) -> None:
-        # Build a recognizable head + middle + tail
-        head = "HEADER_LINE_AT_START\n" + ("a" * 9000)
-        middle = "z" * 40000   # 40KB of filler that should be dropped
-        tail = ("b" * 4000) + "\nFOOTER_LINE_AT_END"
+        # Build a recognizable head + middle + tail, sized from the limit (12000 → 20000, owner
+        # 2026-12-02): the kept head is 65% of it, the tail 35%.
+        head = "HEADER_LINE_AT_START\n" + ("a" * int(TOOL_RESULT_LLM_LIMIT * 0.7))
+        middle = "z" * (TOOL_RESULT_LLM_LIMIT * 2)   # filler that should be dropped
+        tail = ("b" * int(TOOL_RESULT_LLM_LIMIT * 0.4)) + "\nFOOTER_LINE_AT_END"
         text = head + middle + tail
 
         result = _truncate_for_llm(text)

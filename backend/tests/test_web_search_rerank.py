@@ -55,11 +55,12 @@ def test_the_reranker_orders_all_results_by_the_users_question(monkeypatch):
     monkeypatch.setattr(context, "rerank_scores", scores)
     asked = []
     result = _run(asked, question=QUESTION)
-    assert sorted(asked) == [(EN, 10), (RU, 10)]
-    assert seen == {"question": QUESTION, "count": 16}  # 8 of each, in turn
+    assert sorted(asked) == [(EN, 16), (RU, 16)]
+    assert seen == {"question": QUESTION, "count": 32}  # 16 of each, in turn
     urls = [source["url"] for source in result["sources"]]
-    assert urls[:2] == ["https://en.example/3", "https://ru.example/1"] and len(urls) == 8
-    assert result["text"].startswith("Best 8 of 20 results across 2 parallel queries")
+    # As many as the engine order would show without the reranker (5 per query), the best of 32.
+    assert urls[:2] == ["https://en.example/3", "https://ru.example/1"] and len(urls) == 10
+    assert result["text"].startswith("Best 10 of 32 results across 2 parallel queries")
     shown = {source_id for row in result["query_sources"] for source_id in row["source_ids"]}
     assert shown == {source["id"] for source in result["sources"]}
 
@@ -89,9 +90,9 @@ def test_a_single_query_keeps_no_more_than_it_asked_for(monkeypatch):
     asked = []
     with patch("webskill.infrastructure.search.web_search.search_web", side_effect=_search(asked)):
         result = tool_web_search(query=EN, top_k=3, question=QUESTION)
-    assert asked == [(EN, 10)]
+    assert asked == [(EN, 16)]
     assert [source["url"] for source in result["sources"]] == [
-        "https://en.example/9", "https://en.example/8", "https://en.example/7"]
+        "https://en.example/15", "https://en.example/14", "https://en.example/13"]
 
 
 def test_images_are_never_reranked(monkeypatch):

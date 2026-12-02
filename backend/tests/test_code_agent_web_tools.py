@@ -286,24 +286,25 @@ class WebFetchToolTest(unittest.TestCase):
             side_effect=fake_fetch,
         ):
             tool_web_fetch(url="https://example.com/", max_chars=1_000_000)
-        self.assertEqual(captured["max_chars"], 50000)
+        from webskill.context import WEB_FETCH_PAGE_MAX
+        self.assertEqual(captured["max_chars"], WEB_FETCH_PAGE_MAX)
 
     def test_single_max_page_is_fitted_to_web_budget_with_exact_presented_receipts(self) -> None:
         import webskill.application.code_agent.tools._web as w
         from app.application.code_agent.loop_helpers import _truncate_for_llm
-        from webskill.context import WEB_TOOL_RESULT_LLM_LIMIT
+        from webskill.context import WEB_FETCH_PAGE_MAX, WEB_TOOL_RESULT_LLM_LIMIT
         from app.application.code_agent.run_evidence import RunEvidence
         from webskill.application.web_evidence.receipts import valid_source
 
         url = "https://example.org/large-page"
-        body = ("Observed page content. " * 4000)[:50000]
+        body = ("Observed page content. " * 4000)[:WEB_FETCH_PAGE_MAX]
         with patch.object(w, "_fetch_one", return_value=PageFetchResult(
             final_url=url, status_code=200, text=body,
         )) as fetch:
-            result = tool_web_fetch(url=url, max_chars=50000)
-        fetch.assert_called_once_with(url, 50000)
+            result = tool_web_fetch(url=url, max_chars=WEB_FETCH_PAGE_MAX)
+        fetch.assert_called_once_with(url, WEB_FETCH_PAGE_MAX)
         self.assertIs(result["ok"], True)
-        # The 12000-character per-call budget presents the page start, marked truncated.
+        # The per-call reading budget presents the page start, marked truncated.
         self.assertTrue(result["pages"][0]["truncated"])
         presented = "".join(source["quote"] for source in result["sources"])
         self.assertTrue(presented and body.startswith(presented))
@@ -427,7 +428,7 @@ class BatchWebToolsTest(unittest.TestCase):
         from webskill.application.web_evidence.receipts import valid_source
 
         import webskill.context as web_context
-        # The overflow mechanism under a tight budget: 50 results fit the 40000 default whole.
+        # The overflow mechanism under a tight budget: 50 results fit the 80000 default whole.
         WEB_TOOL_RESULT_LLM_LIMIT = 12000
         queries = [f"q{number}" for number in range(5)]
         def search(query, limit, cat, tr):
@@ -476,12 +477,13 @@ class BatchWebToolsTest(unittest.TestCase):
         from app.application.code_agent.run_evidence import RunEvidence
         from webskill.application.web_evidence.receipts import valid_source
 
-        # Owner 2026-12-02: a page is read up to 20000 characters by default (was 8000).
-        for count, kwargs, expected_limit in ((5, {}, 20000), (6, {"max_chars": 90000}, 50000)):
+        # Owner 2026-12-02: a page is read up to 40000 characters by default (8000 → 20000 → 40000);
+        # the model may ask for up to the whole reading result (80000).
+        for count, kwargs, expected_limit in ((5, {}, 40000), (6, {"max_chars": 90000}, 80000)):
             with self.subTest(count=count):
                 urls = [f"https://example.org/page-{number}" for number in range(count)]
                 probe = _ConcurrentBatchCall(lambda url, limit: PageFetchResult(
-                    final_url=url, status_code=200, text=f"Facts for {url}. " + "Detailed content. " * 2000,
+                    final_url=url, status_code=200, text=f"Facts for {url}. " + "Detailed content. " * 6000,
                     links=(("Current index", url + "/current"),)))
                 with patch.object(w, "_fetch_one", side_effect=probe):
                     result = tool_web_fetch(urls=urls, **kwargs)
@@ -569,7 +571,7 @@ class ToolRegistrationTest(unittest.TestCase):
             parser.parse_args(['fetch'])
         for urls in [['https://example.org/one'], ['https://example.org/one', 'https://example.org/two']]:
             args = parser.parse_args(['fetch'] + [v for u in urls for v in ['--url', u]])
-            self.assertEqual(args.max_chars, 20000)
+            self.assertEqual(args.max_chars, 40000)
             with patch.object(self.cli._web, 'tool_web_fetch', return_value={'ok': True}) as call:
                 self.assertTrue(self.cli.execute(args)['ok'])
             self.assertEqual(call.call_args.kwargs['url'], urls[0] if len(urls) == 1 else '')

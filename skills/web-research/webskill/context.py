@@ -6,11 +6,12 @@ import hashlib
 import os
 from pathlib import Path
 
-# Owner 2026-12-02 («при контексте 1 лям для веба выделить норм»): 12000 was sized for a 16K window;
-# with Inkling's 1M one reading result may carry 40000 characters (backend WEB_TOOL_RESULT_LLM_LIMIT).
-WEB_TOOL_RESULT_LLM_LIMIT = 40000
-# One page of web_fetch (the tool default and the web.py CLI default the backend relies on): 8000 → 20000.
-WEB_FETCH_PAGE_CHARS = 20000
+# What one web call gives the model. The only number here: a copy of the backend's
+# app/core/tool_limits.WEB_RESULT_CHARS (this process has no Elira imports; a backend test keeps them equal).
+WEB_TOOL_RESULT_LLM_LIMIT = 80000
+# One page of web_fetch by default — half of a call, so two pages fit; the model may ask for a whole call.
+WEB_FETCH_PAGE_CHARS = WEB_TOOL_RESULT_LLM_LIMIT // 2
+WEB_FETCH_PAGE_MAX = WEB_TOOL_RESULT_LLM_LIMIT
 BROWSER_CHANGE_ACTIONS = frozenset({'fill', 'select', 'check', 'uncheck', 'click'})
 _CURRENT_RUN_ID = contextvars.ContextVar('skill_run_id', default='')
 _STATE = Path.cwd() / '.web-research'

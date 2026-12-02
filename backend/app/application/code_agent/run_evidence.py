@@ -13,6 +13,7 @@ from app.application.code_agent.artifact_evidence import ArtifactEvidence
 from app.application.code_agent.regression_evidence import RegressionEvidence
 from app.application.code_agent.taskspec import CriteriaTracker, TaskSpec
 from app.application.context.compaction import RUNTIME_BLOCK_KEY
+from app.core.tool_limits import TOOL_RESULT_CHARS
 from app.core.redaction import redact_text
 from app.application.code_agent.legacy_sources import (
     SOURCE_PATTERN, format_source, merge_sources, source_ids, valid_source,
@@ -57,7 +58,7 @@ _EXTERNAL_SOURCE_TOOLS = frozenset({
     "paper_search",
 })
 _GROUNDING_FRAGMENT_LIMIT = 64
-_GROUNDING_FRAGMENT_CHARS = 16_000
+_GROUNDING_FRAGMENT_CHARS = TOOL_RESULT_CHARS  # as much of an observation as the model sees
 _TOOL_OPERATION_LIMIT = 256
 _TYPOGRAPHIC_DASH = re.compile(r"\s*[‐-―−-]\s*")
 _TYPOGRAPHIC_QUOTE = re.compile(r"[\"'«»“”„‟‘’‚‛]")

@@ -8,9 +8,12 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+from app.core.tool_limits import TOOL_RESULT_CHARS
 
-_SHELL_STDOUT_LIMIT = 16000
+
+# stdout (middle cut) + stderr fit what the model sees, so the errors at the end are never cut.
 _SHELL_STDERR_LIMIT = 6000
+_SHELL_STDOUT_LIMIT = TOOL_RESULT_CHARS - _SHELL_STDERR_LIMIT
 
 # Read-only command prefixes that auto-execute without user approval.
 # A command is safe if it starts with one of these prefixes (case-insensitive).

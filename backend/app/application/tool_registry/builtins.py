@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.core.tool_limits import WEB_RESULT_CHARS
+
 
 def _build_native_code_agent_tools() -> list[dict[str, Any]]:
     """Metadata-only ToolSpec records for code_agent native tools.
@@ -24,8 +26,8 @@ def _build_native_code_agent_tools() -> list[dict[str, Any]]:
         ("recall",      "Recall",       "project", "Search, index or report the project index", 60, 20000, True),
         ("library",     "Library",      "memory",  "Search and read the user's Library documents", 15, 20000, True),
         ("math",        "Math",         "project", "Exact calculation through the MATH skill engine", 60, 20000, True),
-        ("web_search",  "Web Search",   "web", "Parallel search through the web-research skill", 60, 16000, True),
-        ("web_fetch",   "Web Fetch",    "web", "Parallel page reads through the web-research skill", 60, 16000, True),
+        ("web_search",  "Web Search",   "web", "Parallel search through the web-research skill", 60, WEB_RESULT_CHARS, True),
+        ("web_fetch",   "Web Fetch",    "web", "Parallel page reads through the web-research skill", 60, WEB_RESULT_CHARS, True),
         ("resource_process", "Resource Inspect", "media", "Inspect metadata of an attached resource by resource_id on local CPU. Content processing uses materialize and mutable skills; no path.", 15, 20000, True),
     ]
     # ── Side-effect (require_approval) ─────────────────────────────────────
