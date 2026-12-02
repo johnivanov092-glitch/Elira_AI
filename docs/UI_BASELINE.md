@@ -49,7 +49,8 @@ preferences disable animation. The surrounding workspace geometry and theme
 stay intact.
 
 User-approved update slice, 2026-09-30: a compact release icon immediately before
-the model/server drift indicator opens the update status and installation proposal.
+the model/server drift indicator (both removed later; the drift indicator on
+2026-12-02 at the owner's request) opens the update status and installation proposal.
 The proposal asks “Установить сейчас?” with “Установить сейчас” / “Позже”. Only
 the explicit installation action approves the displayed proposal; postponing keeps
 it available after restart. The owner waits for active tasks and restarts the

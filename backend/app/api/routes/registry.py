@@ -3,7 +3,6 @@ from __future__ import annotations
 from app.api.routes.advanced_routes import router as advanced_router
 from app.api.routes.chat_agent import router as chat_agent_router
 from app.api.routes.code_agent_routes import router as code_agent_router
-from app.api.routes.drift import router as drift_router
 from app.api.routes.elira_state import router as elira_state_router
 from app.api.routes.event_bus_routes import router as event_bus_router
 from app.api.routes.helpnet import router as helpnet_router
@@ -42,7 +41,6 @@ ALL_ROUTERS = (
     voice_router,
     telegram_router,
     code_agent_router,
-    drift_router,
     terminal_router,
 )
 

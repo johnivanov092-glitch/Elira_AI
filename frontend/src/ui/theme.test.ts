@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { getTheme, initTheme, setTheme } from "./theme";
+import { getTheme, initTheme, setTheme, THEMES } from "./theme";
 
 beforeEach(() => { localStorage.clear(); document.documentElement.removeAttribute("data-theme"); });
 afterEach(() => { vi.restoreAllMocks(); });
@@ -41,4 +41,12 @@ it("applies same-window selection immediately and survives unavailable persisten
   expect(document.documentElement.dataset.theme).toBe("light");
   vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("storage unavailable"); });
   expect(getTheme()).toBe("dark");
+});
+
+it("offers Графит as a dark theme that is kept after a restart", () => {
+  expect(THEMES.find((theme) => theme.id === "graphite")).toMatchObject({ label: "Графит", dark: true });
+  setTheme("graphite");
+  initTheme();
+  expect(getTheme()).toBe("graphite");
+  expect(document.documentElement.dataset.theme).toBe("graphite");
 });

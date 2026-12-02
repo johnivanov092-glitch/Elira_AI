@@ -19,7 +19,6 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("../api/helpnet", () => ({ helpnetRequest: fixture.request }));
 vi.mock("./ContextLibraryChip", () => ({ ContextLibraryChip: () => null }));
-vi.mock("./DriftChip", () => ({ DriftChip: () => null }));
 
 import { Topbar } from "./Topbar";
 

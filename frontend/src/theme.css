@@ -90,6 +90,24 @@
   --color-acl: rgba(255, 255, 255, 0.45);
 }
 
+/* Графит (John 2026-12-02) — neutral graphite greys with no blue tint and a
+   soft silver accent; calmer than Чёрно-белая, which is pure black and white. */
+:root[data-theme="graphite"] {
+  color-scheme: dark;
+  --color-bg: #1f1f21;
+  --color-side: #19191b;
+  --color-card: #28282b;
+  --color-surface: rgba(255, 255, 255, 0.04);
+  --color-hover: rgba(255, 255, 255, 0.075);
+  --color-line: rgba(255, 255, 255, 0.1);
+  --color-tx: #e6e6e8;
+  --color-t2: #a3a3a9;
+  --color-mut: #727278;
+  --color-ac: #b9bec6;
+  --color-acs: rgba(185, 190, 198, 0.14);
+  --color-acl: rgba(185, 190, 198, 0.5);
+}
+
 /* Neon — near-black terminal with a phosphor-green accent. */
 :root[data-theme="cyber"] {
   color-scheme: dark;

@@ -94,7 +94,11 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open-main", "Открыть Elira", true, None::<&str>)?;
     let helpnet = MenuItem::with_id(app, "open-helpnet", "Открыть Helpnet", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "companion-toggle", "Показать или спрятать Элиру", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &helpnet, &PredefinedMenuItem::separator(app)?, &toggle])?;
+    let quit = MenuItem::with_id(app, "quit-elira", "Закрыть Elira", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[&open, &helpnet, &PredefinedMenuItem::separator(app)?, &toggle, &PredefinedMenuItem::separator(app)?, &quit],
+    )?;
     let mut builder = TrayIconBuilder::with_id("elira")
         .tooltip("Elira")
         .menu(&menu)
@@ -107,6 +111,7 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
                 }
             },
             "companion-toggle" => toggle_companion(app),
+            "quit-elira" => quit_app(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -127,18 +132,21 @@ pub fn ensure_helpnet_tray(app: &AppHandle) -> tauri::Result<()> {
         return Ok(());
     }
     let open = MenuItem::with_id(app, "restore-helpnet", "Открыть Helpnet", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open])?;
+    let quit = MenuItem::with_id(app, "close-helpnet", "Закрыть Helpnet", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?, &quit])?;
     TrayIconBuilder::with_id("helpnet")
         .tooltip("Helpnet")
         .icon(tauri::include_image!("icons/helpnet.png"))
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == "restore-helpnet" {
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "restore-helpnet" => {
                 if let Err(error) = crate::show_helpnet_window(app) {
                     eprintln!("[Helpnet] Could not restore the window from tray: {error}");
                 }
-            }
+            },
+            "close-helpnet" => close_helpnet(app),
+            _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
@@ -149,6 +157,28 @@ pub fn ensure_helpnet_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
     Ok(())
+}
+
+/// Closes the Helpnet window and its tray icon; Elira keeps running. The Helpnet server is its own
+/// scheduled task and does not depend on this window, so none of Helpnet's work stops here.
+/// «Открыть Helpnet» in Elira's tray brings both back.
+fn close_helpnet(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("helpnet") {
+        // destroy() skips CloseRequested, which for Helpnet only hides the window.
+        if let Err(error) = window.destroy() {
+            eprintln!("[Helpnet] Could not close the window: {error}");
+        }
+    }
+    let _ = app.remove_tray_by_id("helpnet");
+}
+
+/// Quits the whole application the same way as closing the main window: its Destroyed handler
+/// stops the backend this process started and exits.
+fn quit_app(app: &AppHandle) {
+    let destroyed = app.get_webview_window("main").map(|window| window.destroy());
+    if !matches!(destroyed, Some(Ok(()))) {
+        app.exit(0);
+    }
 }
 
 fn toggle_companion(app: &AppHandle) {

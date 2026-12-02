@@ -201,16 +201,6 @@ try:
 except Exception as exc:
     logger.warning("itops startup failed: %s", exc)
 
-# Server drift detector — probe the live llama-server (/props) on start + daily,
-# alert when the active model / context window drifts from what docs recorded.
-# Read-only + fail-safe; pytest-guarded and killable via ELIRA_DRIFT_CHECK=0.
-try:
-    from app.application.drift.runtime import start_drift_scheduler
-
-    start_drift_scheduler()
-except Exception as exc:
-    logger.warning("drift detector startup failed: %s", exc)
-
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "elira-ai-api"}

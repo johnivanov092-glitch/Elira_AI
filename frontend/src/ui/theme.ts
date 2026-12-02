@@ -1,4 +1,4 @@
-export type Theme = "dark" | "cursor" | "light" | "bw" | "cyber" | "glass" | "solar";
+export type Theme = "dark" | "cursor" | "light" | "bw" | "graphite" | "cyber" | "glass" | "solar";
 
 /** Picker metadata — single source of truth for the Settings → Тема UI.
  *  `swatch` is the accent colour shown on the chip; `dark` flags whether the
@@ -8,6 +8,7 @@ export const THEMES: { id: Theme; label: string; swatch: string; dark: boolean }
   { id: "cursor", label: "Cursor", swatch: "#4a9eff", dark: true },
   { id: "light", label: "Светлая", swatch: "#4a7aff", dark: false },
   { id: "bw", label: "Чёрно-белая", swatch: "#ffffff", dark: true },
+  { id: "graphite", label: "Графит", swatch: "#b9bec6", dark: true },
   { id: "cyber", label: "Неон", swatch: "#00ff9f", dark: true },
   { id: "glass", label: "Стекло", swatch: "#c084fc", dark: true },
   { id: "solar", label: "Сепия", swatch: "#b58900", dark: false },

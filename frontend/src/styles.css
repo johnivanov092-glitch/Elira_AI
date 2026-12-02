@@ -95,6 +95,31 @@
   --scrollbar-thumb-hover: rgba(101,123,131,0.35);
 }
 
+/* ─── Графит — нейтральный серый, серебристый акцент (без синих ссылок в чате) ─── */
+[data-theme="graphite"] {
+  --bg-root: #1f1f21;
+  --bg-card: #28282b;
+  --bg-sidebar: #19191b;
+  --bg-surface: rgba(255,255,255,0.035);
+  --bg-surface-hover: rgba(255,255,255,0.065);
+  --bg-surface-active: rgba(255,255,255,0.09);
+  --bg-input: rgba(255,255,255,0.04);
+  --border: rgba(255,255,255,0.1);
+  --border-light: rgba(255,255,255,0.06);
+  --border-focus: rgba(185,190,198,0.45);
+  --text-primary: #e6e6e8;
+  --text-secondary: #a3a3a9;
+  --text-muted: #727278;
+  --accent: #b9bec6;
+  --accent-dim: rgba(185,190,198,0.12);
+  --shadow-float: 0 4px 24px rgba(0,0,0,0.4);
+  --code-bg: rgba(0,0,0,0.3);
+  --msg-user-bg: rgba(255,255,255,0.05);
+  --msg-assistant-bg: transparent;
+  --scrollbar-thumb: rgba(255,255,255,0.12);
+  --scrollbar-thumb-hover: rgba(255,255,255,0.22);
+}
+
 /* ─── Cursor / Linear — современный SaaS ─── */
 [data-theme="cursor"] {
   --bg-root: #0a0a0f;
