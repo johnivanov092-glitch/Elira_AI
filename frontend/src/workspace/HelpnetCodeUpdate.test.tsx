@@ -90,6 +90,7 @@ describe("Helpnet operator restart button", () => {
   it("translates known script refusals and keeps unknown ones", () => {
     expect(restartReason("a Helpnet factory operation holds the enrollment lock; nothing was changed")).toContain("выдача пакета");
     expect(restartReason("D:/x: the Helpnet factories do not import cleanly (SyntaxError)")).toContain("не загружается");
+    expect(restartReason("restart task did not start")).toContain("планировщик Windows не запустил");
     expect(restartReason("something new")).toBe("something new");
   });
 });

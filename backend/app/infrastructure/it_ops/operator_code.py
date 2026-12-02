@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -154,6 +155,44 @@ class OperatorCode:
             raise RestartRefused("Задача перезапуска не установлена: "
                                  "shared_backend.py --install-task (навык helpnet-private-switch).")
         requested = {"status": "requested", "requested_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-        (self.data_dir / STATUS_FILE).write_text(json.dumps(requested, ensure_ascii=False), encoding="utf-8")
+        self._write_status(requested)
         run_task()
+        self._spawn(self._confirm_start, requested["requested_at"])
         return requested
+
+    # schtasks /Run says «SUCCESS: Attempted to run» even when the task does not start (owner's button,
+    # 2026-12-02 22:14: the request waited 3 minutes for nothing). The restart script marks the status
+    # «running» first thing; without that mark the task is started once more, then the failure is
+    # reported at once. If the task did start, it stops this process and the check dies with it.
+    start_wait_s = 15.0
+
+    def _spawn(self, target: Any, *args: Any) -> None:
+        threading.Thread(target=target, args=args, name="helpnet-restart-confirm", daemon=True).start()
+
+    def _write_status(self, value: dict[str, Any]) -> None:
+        (self.data_dir / STATUS_FILE).write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+    def _still_requested(self, requested_at: str) -> bool:
+        last = last_restart(self.data_dir)
+        return bool(last and last.get("status") == "requested" and last.get("requested_at") == requested_at)
+
+    def _started_within(self, requested_at: str, seconds: float) -> bool:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if not self._still_requested(requested_at):
+                return True
+            time.sleep(min(0.5, max(0.01, seconds / 10)))
+        return not self._still_requested(requested_at)
+
+    def _confirm_start(self, requested_at: str) -> None:
+        if self._started_within(requested_at, self.start_wait_s):
+            return
+        try:
+            run_task()
+        except RestartRefused:
+            pass
+        if self._started_within(requested_at, self.start_wait_s):
+            return
+        if self._still_requested(requested_at):
+            self._write_status({"status": "failed", "reason": "restart task did not start",
+                                "requested_at": requested_at, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")})

@@ -61,7 +61,10 @@ def code(tmp_path, monkeypatch):
     monkeypatch.setattr(oc, "uncommitted_code", lambda root=None: state["dirty"])
     monkeypatch.setattr(oc, "task_installed", lambda: state["installed"])
     monkeypatch.setattr(oc, "run_task", lambda: state.__setitem__("runs", state["runs"] + 1))
-    return oc.OperatorCode(data, root), root, data, state
+    operator = oc.OperatorCode(data, root)
+    operator._spawn = lambda target, *args: state.setdefault("confirm", (target, args))
+    operator.start_wait_s = 0.05
+    return operator, root, data, state
 
 
 def test_status_reports_fresh_then_stale_after_a_backend_change(code):
@@ -127,3 +130,30 @@ def test_routes_answer_only_in_the_operator_process_and_in_russian(tmp_path, mon
     desktop.include_router(router)
     for method, path in (("GET", "/api/helpnet/runtime/code"), ("POST", "/api/helpnet/runtime/restart")):
         assert call(desktop, method, path, address="127.0.0.1", tls=False, headers=headers).status_code == 404
+
+
+def test_a_restart_task_that_never_starts_is_run_again_then_reported_at_once(code, monkeypatch):
+    # 2026-12-02 22:14: schtasks /Run said «SUCCESS» but the task never ran; the button waited 3 minutes.
+    operator, root, data, state = code
+    (root / "backend/app/pkg/module.py").write_text("VALUE = 5\n", encoding="utf-8")
+    status = data / oc.STATUS_FILE
+
+    def starts_on(call: int):
+        def run() -> None:
+            state["runs"] += 1
+            if state["runs"] == call:  # the restart script marks itself first thing
+                status.write_text(json.dumps({"status": "running", "started": "now"}), encoding="utf-8")
+        return run
+
+    for starting_call, runs, outcome in ((1, 1, "running"), (2, 2, "running"), (99, 2, "failed")):
+        state["runs"] = 0
+        state.pop("confirm", None)
+        monkeypatch.setattr(oc, "run_task", starts_on(starting_call))
+        requested = operator.request_restart()
+        target, args = state["confirm"]
+        target(*args)  # the background check, run here
+        last = json.loads(status.read_text(encoding="utf-8"))
+        assert (state["runs"], last["status"]) == (runs, outcome)
+        if outcome == "failed":
+            assert last["reason"] == "restart task did not start"
+            assert last["requested_at"] == requested["requested_at"]

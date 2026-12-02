@@ -17,6 +17,7 @@ export function restartReason(reason?: string): string {
   if (/do not import cleanly|is missing|not a Git/i.test(text)) return "код в папке не загружается — оператор остался на прежнем коде";
   if (/not both running/i.test(text)) return "задачи Helpnet запущены не обе — перезапуск отменён";
   if (/device list|source catalog/i.test(text)) return "после перезапуска не сошёлся список ПК — вернул прежние настройки";
+  if (/task did not start/i.test(text)) return "планировщик Windows не запустил задачу перезапуска (две попытки) — нажмите ещё раз";
   return text || "причина не указана";
 }
 

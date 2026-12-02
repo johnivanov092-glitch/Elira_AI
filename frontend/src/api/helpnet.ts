@@ -13,7 +13,7 @@ export function helpnetRequest<T = unknown>(path: string, options?: ApiRequestOp
 
 /** Outcome the restart task writes (operator-restart.json), only its non-sensitive fields. */
 export type HelpnetRestartOutcome = {
-  status: "requested" | "done" | "failed" | "refused";
+  status: "requested" | "running" | "done" | "failed" | "refused";
   reason?: string; operation?: string; requested_at?: string; started?: string; finished?: string;
 };
 /** Whether the operator still runs the backend code it started with (operator-only route). */
