@@ -45,6 +45,9 @@ html.companion-page, html.companion-page body, html.companion-page #root {
 .cmp-head .cmp-icon:hover:not(:disabled) { color: #7c3aed !important; background: rgba(124,58,237,.1); }
 /* Conversation inside the bubble: the last exchanges, newest at the bottom. */
 .cmp-thread { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; padding-right: 8px; }
+/* The thread scrolls; its items keep their height. A clamped question (overflow: hidden) has no
+   minimum height, so without this a long answer squeezed it to an empty sliver (John 2026-12-02). */
+.cmp-thread > * { flex-shrink: 0; }
 /* A thin grey scrollbar without arrows; darker under the mouse. */
 .cmp-bubble ::-webkit-scrollbar { width: 6px; height: 6px; }
 .cmp-bubble ::-webkit-scrollbar-track, .cmp-bubble ::-webkit-scrollbar-corner { background: transparent; }
