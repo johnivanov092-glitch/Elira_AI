@@ -169,6 +169,11 @@ const TABLE_ROW_RE = /^\s*\|.*\|\s*$/;
 const TABLE_SEP_RE = /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/;
 const splitTableRow = (line: string): string[] =>
   line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+// A table the model started straight from the "|---|---|" separator, with no header row
+// (owner 2026-12-02: a cinema listing showed as raw "| … |" text). Its rows still render as a table.
+const isHeaderlessTableAt = (lines: string[], idx: number): boolean =>
+  lines[idx].includes("|") && TABLE_ROW_RE.test(lines[idx]) && TABLE_SEP_RE.test(lines[idx]) &&
+  idx + 1 < lines.length && TABLE_ROW_RE.test(lines[idx + 1]) && !TABLE_SEP_RE.test(lines[idx + 1]);
 
 function normalizeInlineEnumerations(block: string): string {
   if (!block || DOUBLE_NEWLINE_RE.test(block)) return block;
@@ -398,12 +403,13 @@ function MarkdownRendererInner({ content, citations, apiTransport }: MarkdownRen
       i++; lineIdx++; continue;
     }
 
-    // Table: a "| … |" row immediately followed by a "|---|---|" separator.
-    if (TABLE_ROW_RE.test(line) && lineIdx + 1 < lines.length && TABLE_SEP_RE.test(lines[lineIdx + 1])) {
-      const header = splitTableRow(line);
-      const ncol = Math.max(1, header.length);
-      const aligns = parseTableAlign(lines[lineIdx + 1]);
-      lineIdx += 2; // consume the header row + the separator row
+    // Table: a "| … |" row immediately followed by a "|---|---|" separator, or rows
+    // that start straight from the separator (no header row).
+    const headerless = isHeaderlessTableAt(lines, lineIdx);
+    if (headerless || (TABLE_ROW_RE.test(line) && lineIdx + 1 < lines.length && TABLE_SEP_RE.test(lines[lineIdx + 1]))) {
+      const header = headerless ? null : splitTableRow(line);
+      const aligns = parseTableAlign(lines[headerless ? lineIdx : lineIdx + 1]);
+      lineIdx += headerless ? 1 : 2; // consume the separator (and the header row above it)
       const rows: string[][] = [];
       while (
         lineIdx < lines.length &&
@@ -413,16 +419,19 @@ function MarkdownRendererInner({ content, citations, apiTransport }: MarkdownRen
         rows.push(splitTableRow(lines[lineIdx]));
         lineIdx++;
       }
+      const ncol = Math.max(1, header ? header.length : Math.max(aligns.length, ...rows.map((r) => r.length)));
       elements.push(
         <div key={`tblw-${i}`} className="md-table-wrap">
           <table className="md-table">
-            <thead>
-              <tr>
-                {header.map((c, ci) => (
-                  <th key={ci} style={aligns[ci] ? { textAlign: aligns[ci]! } : undefined}>{parseInline(c, `th-${i}-${ci}`)}</th>
-                ))}
-              </tr>
-            </thead>
+            {header && (
+              <thead>
+                <tr>
+                  {header.map((c, ci) => (
+                    <th key={ci} style={aligns[ci] ? { textAlign: aligns[ci]! } : undefined}>{parseInline(c, `th-${i}-${ci}`)}</th>
+                  ))}
+                </tr>
+              </thead>
+            )}
             <tbody>
               {rows.map((r, ri) => (
                 <tr key={ri}>
@@ -463,7 +472,8 @@ function MarkdownRendererInner({ content, citations, apiTransport }: MarkdownRen
       // paragraph text and the table never renders.
       !(TABLE_ROW_RE.test(lines[lineIdx]) &&
         lineIdx + 1 < lines.length &&
-        TABLE_SEP_RE.test(lines[lineIdx + 1]))
+        TABLE_SEP_RE.test(lines[lineIdx + 1])) &&
+      !isHeaderlessTableAt(lines, lineIdx)
     ) {
       paraLines.push(lines[lineIdx]);
       lineIdx++;
