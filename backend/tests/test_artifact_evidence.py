@@ -96,6 +96,10 @@ def test_foreground_input_requires_an_explicit_coordinate_action(tmp_path, foreg
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows UI Automation is used for an actual EXE")
+# Owner 2026-12-02: the run shows a real window on his working desktop and clicks screen
+# coordinates there, so it runs only on request: ELIRA_DESKTOP_UI_TESTS=1.
+@pytest.mark.skipif(os.environ.get("ELIRA_DESKTOP_UI_TESTS") != "1",
+                    reason="opens and clicks a real window on the desktop; set ELIRA_DESKTOP_UI_TESTS=1")
 @pytest.mark.parametrize("coordinates", [False, True], ids=["named", "coordinates"])
 def test_exe_smoke_invokes_an_actual_packaged_button_and_observes_new_text(tmp_path, monkeypatch, coordinates):
     import ctypes
