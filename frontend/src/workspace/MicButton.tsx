@@ -5,61 +5,28 @@
  * the webview's getUserMedia (the OS prompts for permission); strictly local —
  * audio goes only to the LAN STT service.
  */
-import { useRef, useState } from "react";
 import { Loader2, Mic, Square } from "lucide-react";
-import { transcribeAudio } from "../api/voice";
 import { toast } from "../components/ToastHost";
 import { cn } from "../ui/cn";
+import { useVoiceInput } from "./useVoiceInput";
+
+const FAILURE_TEXT = {
+  "no-microphone": "Нет доступа к микрофону",
+  "nothing-heard": "Ничего не распознано",
+  "transcription-failed": "Распознавание не удалось",
+} as const;
 
 export function MicButton({ onText, disabled }: { onText: (text: string) => void; disabled?: boolean }) {
-  const [recording, setRecording] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const recRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-
-  async function start() {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
-      chunksRef.current = [];
-      rec.ondataavailable = (e) => { if (e.data.size) chunksRef.current.push(e.data); };
-      rec.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunksRef.current, { type: rec.mimeType || "audio/webm" });
-        setBusy(true);
-        try {
-          const text = await transcribeAudio(blob);
-          if (text.trim()) onText(text.trim());
-          else toast.info("Ничего не распознано");
-        } catch {
-          toast.error("Распознавание не удалось");
-        } finally {
-          setBusy(false);
-        }
-      };
-      rec.start();
-      recRef.current = rec;
-      setRecording(true);
-    } catch {
-      toast.error("Нет доступа к микрофону");
-    }
-  }
-
-  function stop() {
-    try {
-      recRef.current?.stop();
-    } catch {
-      /* ignore */
-    }
-    recRef.current = null;
-    setRecording(false);
-  }
+  const { recording, busy, toggle } = useVoiceInput(onText, (failure) => {
+    if (failure === "nothing-heard") toast.info(FAILURE_TEXT[failure]);
+    else toast.error(FAILURE_TEXT[failure]);
+  });
 
   const Icon = busy ? Loader2 : recording ? Square : Mic;
   return (
     <button
       type="button"
-      onClick={() => (recording ? stop() : void start())}
+      onClick={toggle}
       disabled={disabled || busy}
       title={recording ? "Остановить и распознать" : "Голосовой ввод"}
       aria-label="Голосовой ввод"

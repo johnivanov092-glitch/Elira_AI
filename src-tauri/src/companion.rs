@@ -17,6 +17,7 @@ const TITLE: &str = "Elira companion";
 const WIDTH: f64 = 560.0;
 const HEIGHT: f64 = 480.0;
 const EXPLAIN_EVENT: &str = "companion://explain-screen";
+const SELECTION_EVENT: &str = "companion://selection";
 const OPEN_SESSION_EVENT: &str = "companion://open-session";
 const MAX_CAPTURE_WIDTH: u32 = 1600;
 
@@ -42,18 +43,193 @@ fn explain_shortcut() -> Shortcut {
     Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyE)
 }
 
+fn selection_shortcut() -> Shortcut {
+    Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyQ)
+}
+
 /// Ctrl+Shift+E shows the companion and asks it to explain the screen.
+/// Ctrl+Shift+Q hands it the text selected in the program the user is in (John 2026-12-02).
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_global_shortcut::Builder::new()
         .with_handler(|app, shortcut, event| {
-            if event.state() == ShortcutState::Pressed && *shortcut == explain_shortcut() {
+            if event.state() != ShortcutState::Pressed {
+                return;
+            }
+            if *shortcut == explain_shortcut() {
                 if let Some(window) = app.get_webview_window(LABEL) {
                     let _ = window.show();
                 }
                 let _ = app.emit_to(LABEL, EXPLAIN_EVENT, ());
+            } else if *shortcut == selection_shortcut() {
+                send_selection(app.clone());
             }
         })
         .build()
+}
+
+#[derive(Clone, Serialize)]
+struct SelectionCapture {
+    text: Option<String>,
+    error: Option<String>,
+}
+
+/// Copies the selection off the UI thread, then shows it in the companion. The companion window is
+/// shown only after copying: showing it first could take the focus, and Ctrl+C would go to it.
+fn send_selection(app: AppHandle) {
+    std::thread::spawn(move || {
+        let capture = match selection::copy_selected_text() {
+            Ok(text) => SelectionCapture { text, error: None },
+            Err(error) => SelectionCapture { text: None, error: Some(error) },
+        };
+        if let Some(window) = app.get_webview_window(LABEL) {
+            let _ = window.show();
+        }
+        let _ = app.emit_to(LABEL, SELECTION_EVENT, capture);
+    });
+}
+
+#[cfg(windows)]
+mod selection {
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+        SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_C,
+        VK_CONTROL, VK_LWIN, VK_MENU, VK_Q, VK_RWIN, VK_SHIFT,
+    };
+
+    const CF_UNICODETEXT: u32 = 13;
+
+    /// The text selected in the focused program. The hotkey's keys are let go first (a held Shift
+    /// would turn Ctrl+C into Ctrl+Shift+C), Ctrl+C is pressed for that program, and the clipboard's
+    /// previous text is put back. None when the program copied nothing.
+    pub fn copy_selected_text() -> Result<Option<String>, String> {
+        wait_keys_released(&[VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_Q], Duration::from_millis(1500));
+        let previous = read_text().ok().flatten();
+        let before = unsafe { GetClipboardSequenceNumber() };
+        press_copy()?;
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while unsafe { GetClipboardSequenceNumber() } == before {
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        let copied = read_text()?;
+        if let Some(previous) = previous {
+            let _ = write_text(&previous);
+        }
+        Ok(copied.filter(|text| !text.trim().is_empty()))
+    }
+
+    fn wait_keys_released(keys: &[VIRTUAL_KEY], limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline && keys.iter().any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0) {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn key(code: VIRTUAL_KEY, up: bool) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: code,
+                    wScan: 0,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    fn press_copy() -> Result<(), String> {
+        let inputs = [key(VK_CONTROL, false), key(VK_C, false), key(VK_C, true), key(VK_CONTROL, true)];
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        if sent as usize == inputs.len() {
+            Ok(())
+        } else {
+            Err("Windows не дала нажать Ctrl+C в этой программе (она запущена от администратора?)".into())
+        }
+    }
+
+    /// The clipboard is open while this lives; another program may hold it for a moment.
+    struct OpenedClipboard;
+
+    impl OpenedClipboard {
+        fn open() -> Result<Self, String> {
+            for _ in 0..10 {
+                if unsafe { OpenClipboard(None) }.is_ok() {
+                    return Ok(Self);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err("буфер обмена занят другой программой".into())
+        }
+    }
+
+    impl Drop for OpenedClipboard {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseClipboard() };
+        }
+    }
+
+    fn read_text() -> Result<Option<String>, String> {
+        let _clipboard = OpenedClipboard::open()?;
+        unsafe {
+            if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
+                return Ok(None);
+            }
+            let Ok(handle) = GetClipboardData(CF_UNICODETEXT) else { return Ok(None) };
+            let global = HGLOBAL(handle.0);
+            let pointer = GlobalLock(global) as *const u16;
+            if pointer.is_null() {
+                return Ok(None);
+            }
+            let mut length = 0;
+            while *pointer.add(length) != 0 {
+                length += 1;
+            }
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(pointer, length));
+            let _ = GlobalUnlock(global);
+            Ok(Some(text))
+        }
+    }
+
+    fn write_text(text: &str) -> Result<(), String> {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let _clipboard = OpenedClipboard::open()?;
+        unsafe {
+            EmptyClipboard().map_err(|error| error.to_string())?;
+            let global = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2).map_err(|error| error.to_string())?;
+            let pointer = GlobalLock(global) as *mut u16;
+            if pointer.is_null() {
+                let _ = GlobalFree(Some(global));
+                return Err("не удалось занять память для буфера обмена".into());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), pointer, wide.len());
+            let _ = GlobalUnlock(global);
+            if let Err(error) = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(global.0))) {
+                let _ = GlobalFree(Some(global));
+                return Err(error.to_string());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+mod selection {
+    pub fn copy_selected_text() -> Result<Option<String>, String> {
+        Err("выделенный текст пока работает только в Windows".into())
+    }
 }
 
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
@@ -70,12 +246,16 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
         .skip_taskbar(true)
         .focused(false)
         .visible(false)
+        // Files dropped on the spark reach the page as ordinary HTML drops (with their contents).
+        .disable_drag_drop_handler()
         .build()?;
     place_bottom_right(&window);
     let _ = window.set_ignore_cursor_events(true);
     let _ = window.show();
-    if let Err(error) = app.global_shortcut().register(explain_shortcut()) {
-        eprintln!("[Elira] Ctrl+Shift+E is not available: {error}");
+    for (shortcut, name) in [(explain_shortcut(), "Ctrl+Shift+E"), (selection_shortcut(), "Ctrl+Shift+Q")] {
+        if let Err(error) = app.global_shortcut().register(shortcut) {
+            eprintln!("[Elira] {name} is not available: {error}");
+        }
     }
     start_hit_test(app.handle().clone());
     Ok(())
@@ -248,6 +428,12 @@ pub fn companion_open_main(app: AppHandle, session_id: Option<String>) {
     if let Some(id) = session_id {
         let _ = app.emit_to("main", OPEN_SESSION_EVENT, id);
     }
+}
+
+/// «Открыть Helpnet» on the companion's signal about new Helpnet alerts.
+#[tauri::command]
+pub fn companion_open_helpnet(app: AppHandle) -> Result<(), String> {
+    crate::show_helpnet_window(&app)
 }
 
 #[derive(Serialize)]

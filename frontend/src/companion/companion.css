@@ -97,3 +97,44 @@ html.companion-page, html.companion-page body, html.companion-page #root {
 @keyframes cmp-blink { 50% { opacity: 0; } }
 @keyframes cmp-pop { from { transform: scale(.94); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .cmp-root * { animation: none !important; } }
+
+/* Long questions (a selected text, a dictated paragraph) stay short in the thread; the chat keeps them whole. */
+.cmp-q { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
+
+/* Panels in place of the bubble: past conversations and a selected text. Same light card as the bubble. */
+.cmp-panel { position: absolute; right: 88px; bottom: 42px; width: 340px; max-height: 410px; display: flex; flex-direction: column; padding: 10px 12px 12px 16px;
+  background: rgba(250,248,255,.97); color: #221b3d; border-radius: 18px; box-shadow: 0 0 0 2px rgba(168,85,247,.6), 0 0 26px rgba(168,85,247,.4);
+  animation: cmp-pop .2s ease-out; z-index: 2; user-select: text; }
+.cmp-panel-head { display: flex; align-items: center; justify-content: space-between; margin: 0 -4px 6px 0; font-size: 12.5px; font-weight: 600; color: #3b2f6b; }
+.cmp-panel-head > span { display: inline-flex; align-items: center; gap: 6px; }
+.cmp-panel-head .cmp-icon { color: #4a4266 !important; }
+.cmp-panel-head .cmp-icon:hover { color: #7c3aed !important; background: rgba(124,58,237,.1); }
+.cmp-panel-note { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; font-size: 12.5px; color: #6b628f; }
+.cmp-history-list { list-style: none; margin: 0; padding: 0 6px 0 0; overflow-y: auto; min-height: 0; }
+.cmp-history-list button { display: flex; width: 100%; align-items: baseline; gap: 10px; padding: 7px 8px; border: 0; border-radius: 10px; background: transparent; text-align: left; color: #221b3d !important; }
+.cmp-history-list button:hover, .cmp-history-list button:focus-visible { background: rgba(124,58,237,.09); outline: none; }
+.cmp-history-list span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.cmp-history-list time { flex-shrink: 0; font-size: 11px; color: #8a83a8; }
+.cmp-panel ::-webkit-scrollbar { width: 6px; }
+.cmp-panel ::-webkit-scrollbar-track { background: transparent; }
+.cmp-panel ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.cmp-panel ::-webkit-scrollbar-thumb { background: rgba(38,34,52,.2); border-radius: 3px; }
+.cmp-panel ::-webkit-scrollbar-thumb:hover { background: rgba(38,34,52,.45); }
+.cmp-pick-text { margin: 0; padding: 8px 10px; border-radius: 10px; background: rgba(124,58,237,.07); font-size: 12.5px; line-height: 1.45; color: #3b2f6b;
+  white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* Signal next to the spark: a long task finished in the main window, or new Helpnet alerts. */
+.cmp-signal { position: absolute; right: 88px; bottom: 52px; max-width: 360px; display: inline-flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-radius: 16px;
+  font-size: 12px; background: rgba(23,18,52,.94); border: 1px solid rgba(34,211,238,.6); box-shadow: 0 0 16px rgba(34,211,238,.35); animation: cmp-pop .2s ease-out; z-index: 2; }
+.cmp-signal > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cmp-signal-open { flex-shrink: 0; padding: 3px 9px; border-radius: 999px; border: 1px solid rgba(34,211,238,.6); background: rgba(34,211,238,.12); font-size: 12px !important; }
+.cmp-signal-open:hover { background: rgba(34,211,238,.22); }
+.cmp-signal .cmp-icon { width: 22px; height: 22px; color: var(--cmp-mute) !important; }
+.cmp-mini--signal { border-color: var(--cmp-cyan); animation: cmp-signal 1.8s ease-in-out infinite; }
+.cmp-mini--signal::after { content: ""; position: absolute; top: 7px; right: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--cmp-cyan); box-shadow: 0 0 6px var(--cmp-cyan); }
+@keyframes cmp-signal { 0%,100% { box-shadow: 0 0 10px rgba(34,211,238,.35); } 50% { box-shadow: 0 0 22px rgba(34,211,238,.85); } }
+/* A file dragged over the spark. */
+.cmp-mini--drop { outline: 2px dashed var(--cmp-cyan); outline-offset: 3px; }
+
+/* Recording a spoken question. */
+.cmp-rec { color: #dc2626 !important; animation: cmp-blink 1.2s steps(1) infinite; }

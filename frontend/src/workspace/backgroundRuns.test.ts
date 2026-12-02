@@ -19,7 +19,7 @@ vi.mock("../api/codeAgent", () => ({
     return fake.cancel(id);
   },
 }));
-import { send, resume, stop, steer, getSnapshot, seed, setPersist, recoverDisconnectedRuns } from "./backgroundRuns";
+import { send, resume, stop, steer, getSnapshot, seed, setPersist, recoverDisconnectedRuns, onRunFinished, type FinishedRun } from "./backgroundRuns";
 import { isAcceptedAnswer } from "./answerLifecycle";
 import { uploadResource } from "../api/resources";
 
@@ -517,5 +517,26 @@ describe("confirmed Stop", () => {
     await stop(sessionId);
     expect(fake.cancels).toEqual(["restored-run", "restored-run"]);
     expect(getSnapshot(sessionId).runControlState).toBe("stopped");
+  });
+});
+
+describe("finished-run listeners (the companion's signal)", () => {
+  it("reports each run once when it stops running, with its session and duration", async () => {
+    const finished: FinishedRun[] = [];
+    const off = onRunFinished((run) => finished.push(run));
+    send({ sessionId: "finish-signal", text: "собери отчёт", mode: "code", projectRoot: "", model: "auto" });
+    const handler = fake.handlers.at(-1)!;
+    handler.onRunId?.("finish-run");
+    handler.onEvent?.({ type: "final_response", step: 1, text: "Готово" });
+    handler.onEvent?.({ type: "done", ok: true, run_id: "finish-run", steps: 1, stop_reason: "answer", error: null });
+    expect(finished).toHaveLength(1);
+    expect(finished[0]).toMatchObject({ sessionId: "finish-signal", helpnet: false });
+    expect(finished[0].durationMs).toBeGreaterThanOrEqual(0);
+    expect(finished[0].snapshot.running).toBe(false);
+
+    off();
+    send({ sessionId: "finish-signal", text: "ещё", mode: "code", projectRoot: "", model: "auto" });
+    await stop("finish-signal");
+    expect(finished).toHaveLength(1);
   });
 });

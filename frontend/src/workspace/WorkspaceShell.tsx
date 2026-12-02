@@ -32,6 +32,7 @@ import { Settings, type SettingsSection } from "./Settings";
 import { WorkflowRequestTray } from "./WorkflowRequestCard";
 import { useAgentRun } from "./useAgentRun";
 import * as bg from "./backgroundRuns";
+import { postSignal, taskSignal } from "../companion/companionSignal";
 import { bindingFromSession, persistProjectSelection, startWithServerSession } from "./sessionBinding";
 import { ChatTasks } from "./sharedChatTasks";
 
@@ -61,6 +62,11 @@ export default function WorkspaceShell() {
     try { localStorage.setItem("elira.sidebar.collapsed", String(sidebarCollapsed)); }
     catch { /* The layout remains usable when browser storage is unavailable. */ }
   }, [sidebarCollapsed]);
+  // A long task that finishes while the user is in another program lights the companion's spark.
+  useEffect(() => bg.onRunFinished((finished) => {
+    const signal = taskSignal(finished, document.hasFocus());
+    if (signal) postSignal(signal);
+  }), []);
   const [dragging, setDragging] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [input, setInput] = useState("");

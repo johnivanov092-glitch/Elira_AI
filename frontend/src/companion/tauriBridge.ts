@@ -43,6 +43,21 @@ export async function onExplainScreen(handler: () => void): Promise<() => void> 
   return listen("companion://explain-screen", () => handler());
 }
 
+/** What Ctrl+Shift+Q copied from the program the user is in: its selected text, or why there is none. */
+export interface SelectionCapture { text?: string | null; error?: string | null }
+
+/** Ctrl+Shift+Q (registered natively) sends the text selected in any program. */
+export async function onSelection(handler: (capture: SelectionCapture) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<SelectionCapture>("companion://selection", (event) => handler(event.payload ?? {}));
+}
+
+export async function openHelpnet(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("companion_open_helpnet");
+}
+
 export function pngFile(capture: ScreenCapture): File {
   const binary = atob(capture.image_base64);
   const bytes = new Uint8Array(binary.length);

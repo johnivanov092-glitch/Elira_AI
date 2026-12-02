@@ -105,3 +105,43 @@ export function deriveState({ snapshot, capturing, inputOpen, aloud, speakingUnt
 export function speakingMs(answer: string): number {
   return Math.min(6000, 700 + answer.length * 14);
 }
+
+/** A chat the companion created: «Компаньон» or «Компаньон: <first question>». */
+export function isCompanionChat(title: string | null | undefined): boolean {
+  return title === COMPANION_TITLE || Boolean(title?.startsWith(`${COMPANION_TITLE}: `));
+}
+
+/** The question part of a companion chat title, for the history list. */
+export function historyLabel(title: string): string {
+  return title.startsWith(`${COMPANION_TITLE}: `) ? title.slice(COMPANION_TITLE.length + 2) : "Разговор без названия";
+}
+
+/** «14:05» for today, «01.12 14:05» for an earlier day. */
+export function shortTime(ms: number, now = Date.now()): string {
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return new Date(now).toDateString() === date.toDateString() ? time : `${pad(date.getDate())}.${pad(date.getMonth() + 1)} ${time}`;
+}
+
+/** Text selected in another program and sent with Ctrl+Shift+Q. */
+export const SELECTION_LIMIT = 12000;
+export type SelectionAction = "explain" | "translate" | "fix";
+
+const SELECTION_ASK: Record<SelectionAction, string> = {
+  explain: "Объясни простыми словами, что здесь написано.",
+  translate: "Переведи этот текст: если он на русском — на английский, иначе — на русский. Дай только перевод.",
+  fix: "Исправь в этом тексте ошибки (орфография, пунктуация, согласование), смысл и стиль не меняй. Дай исправленный текст целиком, потом коротко — что исправлено.",
+};
+
+/** The question for a selected text: one of the actions, or the user's own question. */
+export function selectionPrompt(action: SelectionAction | { question: string }, text: string): string {
+  const clipped = text.length > SELECTION_LIMIT ? `${text.slice(0, SELECTION_LIMIT)}\n…(дальше обрезано)` : text;
+  const ask = typeof action === "string" ? SELECTION_ASK[action] : action.question.trim();
+  return `${ask}\n\nТекст:\n${clipped}`;
+}
+
+/** Helpnet alerts: the first count is the baseline; a later rise is a signal. */
+export function helpnetAlertStep(baseline: number | null, unread: number): { baseline: number; signal: boolean } {
+  return { baseline: unread, signal: baseline !== null && unread > baseline };
+}

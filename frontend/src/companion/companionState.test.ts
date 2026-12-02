@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunSnapshot } from "../workspace/backgroundRuns";
 import type { AgentTurnData, Turn } from "../workspace/types";
-import { THREAD_LIMIT, companionTitle, deriveState, noticeFor, runBusy, speakingMs, stepNote, threadOf } from "./companionState";
+import { THREAD_LIMIT, companionTitle, deriveState, helpnetAlertStep, historyLabel, isCompanionChat, noticeFor, runBusy, selectionPrompt, SELECTION_LIMIT, shortTime, speakingMs, stepNote, threadOf } from "./companionState";
 
 const agent = (id: string, patch: Partial<AgentTurnData> = {}): AgentTurnData => ({
   kind: "agent", id, toolCalls: [], text: "", running: false, ...patch,
@@ -94,5 +94,36 @@ describe("companionTitle", () => {
     expect(companionTitle([agent("a1"), { kind: "user", id: "u1", text: "  что\nна   экране? " } as Turn])).toBe("Компаньон: что на экране?");
     const long = "а".repeat(60);
     expect(companionTitle([{ kind: "user", id: "u1", text: long } as Turn])).toBe(`Компаньон: ${"а".repeat(39)}…`);
+  });
+});
+
+describe("history, selected text and Helpnet helpers", () => {
+  it("recognises companion chats and labels them by their question", () => {
+    expect(isCompanionChat("Компаньон")).toBe(true);
+    expect(isCompanionChat("Компаньон: что на экране?")).toBe(true);
+    expect(isCompanionChat("Компаньонка")).toBe(false);
+    expect(isCompanionChat(null)).toBe(false);
+    expect(historyLabel("Компаньон: что на экране?")).toBe("что на экране?");
+    expect(historyLabel("Компаньон")).toBe("Разговор без названия");
+  });
+
+  it("shows only the time for today and the date for earlier days", () => {
+    const now = new Date(2026, 11, 2, 18, 0).getTime();
+    expect(shortTime(new Date(2026, 11, 2, 9, 5).getTime(), now)).toBe("09:05");
+    expect(shortTime(new Date(2026, 10, 30, 23, 41).getTime(), now)).toBe("30.11 23:41");
+  });
+
+  it("builds the question for a selected text and clips a very long one", () => {
+    expect(selectionPrompt("fix", "превет")).toMatch(/^Исправь в этом тексте ошибки[^]*\n\nТекст:\nпревет$/);
+    expect(selectionPrompt({ question: " Кто автор? " }, "цитата")).toBe("Кто автор?\n\nТекст:\nцитата");
+    const long = selectionPrompt("explain", "я".repeat(SELECTION_LIMIT + 5));
+    expect(long.endsWith("…(дальше обрезано)")).toBe(true);
+    expect(long).not.toContain("я".repeat(SELECTION_LIMIT + 1));
+  });
+
+  it("treats the first Helpnet count as the baseline and only a rise as a signal", () => {
+    expect(helpnetAlertStep(null, 4)).toEqual({ baseline: 4, signal: false });
+    expect(helpnetAlertStep(4, 5)).toEqual({ baseline: 5, signal: true });
+    expect(helpnetAlertStep(5, 2)).toEqual({ baseline: 2, signal: false });
   });
 });

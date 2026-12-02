@@ -464,7 +464,8 @@ fn main() {
             run_elevated_command,
             companion::companion_capture,
             companion::companion_set_regions,
-            companion::companion_open_main
+            companion::companion_open_main,
+            companion::companion_open_helpnet
         ])
         .setup(|app| {
             // When ELIRA_EXTERNAL_BACKEND=1 the launcher script (run_tauri_dev.bat or

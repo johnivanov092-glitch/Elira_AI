@@ -7,7 +7,17 @@ import type { StreamCodeAgentArgs } from "../api/codeAgent";
 const fake = vi.hoisted(() => ({
   create: vi.fn(), get: vi.fn(), patch: vi.fn(), cancel: vi.fn(), speechStop: vi.fn(),
   native: false, regions: vi.fn(), drag: vi.fn(), upload: vi.fn(),
+  list: vi.fn(), openMain: vi.fn(), openHelpnet: vi.fn(), helpnet: vi.fn(), voiceToggle: vi.fn(),
+  selection: null as null | ((capture: { text?: string | null; error?: string | null }) => void),
+  voice: null as null | { onText: (text: string) => void; onFailure: (failure: "no-microphone" | "nothing-heard" | "transcription-failed") => void },
   handlers: [] as StreamCodeAgentArgs[],
+}));
+vi.mock("../api/helpnet", () => ({ helpnetRequest: fake.helpnet }));
+vi.mock("../workspace/useVoiceInput", () => ({
+  useVoiceInput: (onText: (text: string) => void, onFailure: (failure: "no-microphone" | "nothing-heard" | "transcription-failed") => void) => {
+    fake.voice = { onText, onFailure };
+    return { recording: false, busy: false, toggle: fake.voiceToggle };
+  },
 }));
 vi.mock("../api/resources", async (importOriginal) => ({
   ...await importOriginal<typeof import("../api/resources")>(),
@@ -19,6 +29,7 @@ vi.mock("../api/codeAgent", async (importOriginal) => ({
   getCodeSession: fake.get,
   patchCodeSession: fake.patch,
   cancelCodeAgent: fake.cancel,
+  listCodeSessions: fake.list,
   streamCodeAgent: (args: StreamCodeAgentArgs) => {
     fake.handlers.push(args);
     return new Promise<void>(() => {});
@@ -28,11 +39,17 @@ vi.mock("../components/MarkdownRenderer", () => ({ default: ({ content }: { cont
 vi.mock("../workspace/voice", () => ({ speak: async () => {}, stop: fake.speechStop }));
 vi.mock("./tauriBridge", () => ({
   inTauri: () => fake.native, onExplainScreen: async () => () => {}, setHitRegions: fake.regions,
-  startWindowDrag: fake.drag, openMainChat: async () => {}, captureScreen: vi.fn(), pngFile: vi.fn(),
+  startWindowDrag: fake.drag, openMainChat: fake.openMain, captureScreen: vi.fn(), pngFile: vi.fn(),
+  openHelpnet: fake.openHelpnet,
+  onSelection: async (handler: (capture: { text?: string | null; error?: string | null }) => void) => {
+    fake.selection = handler;
+    return () => {};
+  },
 }));
 
 import CompanionApp from "./CompanionApp";
 import * as bg from "../workspace/backgroundRuns";
+import { serializeTurns } from "../workspace/turnCodec";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -80,6 +97,13 @@ beforeEach(async () => {
   fake.drag.mockReset().mockResolvedValue(undefined);
   fake.upload.mockReset().mockImplementation(async (file: File) => (
     { resource_id: "shot", name: file.name, kind: "image", content_type: file.type, size: file.size }));
+  fake.list.mockReset().mockResolvedValue([]);
+  fake.openMain.mockReset().mockResolvedValue(undefined);
+  fake.openHelpnet.mockReset().mockResolvedValue(undefined);
+  fake.helpnet.mockReset().mockRejectedValue(new Error("Helpnet is not running"));
+  fake.voiceToggle.mockReset();
+  fake.selection = null;
+  fake.voice = null;
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -353,5 +377,100 @@ describe("companion mini-chat interactions", () => {
     expect(bubble).toContain("Второй разговор");
     expect(bubble).not.toContain("Ответ первого");
     await bg.stop(second);
+  });
+
+  it("lists past companion chats only and continues the picked one in the bubble", async () => {
+    fake.list.mockResolvedValue([
+      { id: "other", title: "Обычный чат", updated_at: 3, created_at: 1, project_root: null, model: null, num_ctx: null, pinned: false },
+      { id: "older", title: "Компаньон: Старый вопрос", updated_at: 2, created_at: 1, project_root: null, model: null, num_ctx: null, pinned: false },
+    ]);
+    fake.get.mockImplementation(async (id: string) => id === "older" ? {
+      id, title: "Компаньон: Старый вопрос", turns: serializeTurns([
+        { kind: "user", id: "u-old", text: "Старый вопрос" },
+        { kind: "agent", id: "a-old", toolCalls: [], text: "Старый ответ", running: false, answerState: "accepted", stopReason: "answer" },
+      ]), task_ledger: [], context_state: null,
+    } : undefined);
+    await click(button("Элира — мини"));
+    await click(button("Прошлые разговоры"));
+    const items = [...container.querySelectorAll(".cmp-history-list button")].map((item) => item.textContent);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toContain("Старый вопрос");
+
+    await click(container.querySelector(".cmp-history-list button")!);
+    const bubble = container.querySelector(".cmp-bubble")?.textContent ?? "";
+    expect(bubble).toContain("Старый вопрос");
+    expect(bubble).toContain("Старый ответ");
+    expect(localStorage.getItem("elira.companion.sessionId")).toBe("older");
+    expect(container.querySelector(".cmp-caret")).toBeNull(); // an old answer is not typed out again
+    expect(fake.create).not.toHaveBeenCalled();
+  });
+
+  it("attaches a file dropped on the spark to the next question", async () => {
+    const report = new File(["отчёт"], "отчёт.pdf", { type: "application/pdf" });
+    const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
+    drop.dataTransfer = { types: ["Files"], files: [report] };
+    await act(async () => { button("Элира — мини").dispatchEvent(drop); });
+    expect(drop.defaultPrevented).toBe(true);
+    expect(fake.upload).toHaveBeenCalledWith(report, sessionId);
+    expect(container.querySelector(".cmp-input .cmp-file")?.textContent).toContain("отчёт.pdf");
+
+    const input = container.querySelector<HTMLInputElement>(".cmp-input input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "О чём отчёт?");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(fake.handlers.at(-1)!.resources?.map((item) => item.resource_id)).toEqual(["shot"]);
+  });
+
+  it("asks a spoken question at once and says when the microphone is unavailable", async () => {
+    await click(button("Элира — мини"));
+    await click(button("Спросить голосом"));
+    expect(fake.voiceToggle).toHaveBeenCalledTimes(1);
+    await act(async () => { fake.voice!.onText("Какая погода завтра?"); });
+    expect(fake.handlers.at(-1)!.message).toBe("Какая погода завтра?");
+    await bg.stop(sessionId);
+    await act(async () => { fake.voice!.onFailure("no-microphone"); });
+    expect(container.querySelector(".cmp-bubble")?.textContent).toContain("Нет доступа к микрофону.");
+  });
+
+  it("offers explain, translate and fix for a text selected in another program", async () => {
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { fake.selection!({ text: "Hello, world" }); });
+    expect(container.querySelector(".cmp-pick-text")?.textContent).toBe("Hello, world");
+    await click([...container.querySelectorAll(".cmp-pick button")].find((item) => item.textContent?.includes("Переведи"))!);
+    const message = fake.handlers.at(-1)!.message;
+    expect(message).toContain("Переведи этот текст");
+    expect(message).toContain("Hello, world");
+    expect(container.querySelector(".cmp-pick")).toBeNull();
+    await bg.stop(sessionId);
+
+    await act(async () => { fake.selection!({ text: "" }); });
+    expect(container.querySelector(".cmp-pick")).toBeNull();
+    expect(container.textContent).toContain("Не нашла выделенного текста");
+  });
+
+  it("lights the spark for a long task of the main window and for new Helpnet alerts", async () => {
+    const signal = { id: "s1", kind: "task", sessionId: "main-chat", title: "Собери отчёт", at: 1 };
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "elira.companion.signal", newValue: JSON.stringify(signal) }));
+    });
+    expect(button("Элира — мини").className).toContain("cmp-mini--signal");
+    expect(container.querySelector(".cmp-signal")?.textContent).toContain("Готово: «Собери отчёт»");
+    await click([...container.querySelectorAll(".cmp-signal button")].find((item) => item.textContent === "Открыть чат")!);
+    expect(fake.openMain).toHaveBeenCalledWith("main-chat");
+    expect(button("Элира — мини").className).not.toContain("cmp-mini--signal");
+
+    // Helpnet: the first count is the starting point, only a rise is a signal.
+    await act(async () => { root.unmount(); });
+    fake.helpnet.mockReset().mockResolvedValueOnce({ unread: 2 }).mockResolvedValue({ unread: 3 });
+    root = createRoot(container);
+    await act(async () => { root.render(<CompanionApp />); });
+    expect(container.querySelector(".cmp-signal")).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(20_000); });
+    await act(async () => { await Promise.resolve(); });
+    expect(container.querySelector(".cmp-signal")?.textContent).toContain("Helpnet: новые оповещения — 3");
+    await click([...container.querySelectorAll(".cmp-signal button")].find((item) => item.textContent === "Открыть Helpnet")!);
+    expect(fake.openHelpnet).toHaveBeenCalledTimes(1);
   });
 });

@@ -195,10 +195,37 @@ function notify(entry: RunEntry): void {
   for (const fn of entry.listeners) fn();
 }
 
+/** A run that just stopped running, for listeners outside any one chat (the companion's signal). */
+export type FinishedRun = { sessionId: string; snapshot: RunSnapshot; durationMs: number; helpnet: boolean };
+const _startedAt = new WeakMap<RunEntry, number>();
+const _finishListeners = new Set<(run: FinishedRun) => void>();
+
+/** Called once per run when it stops running (answered, failed or stopped). */
+export function onRunFinished(listener: (run: FinishedRun) => void): () => void {
+  _finishListeners.add(listener);
+  return () => { _finishListeners.delete(listener); };
+}
+
+function runFinished(entry: RunEntry): void {
+  const started = _startedAt.get(entry);
+  _startedAt.delete(entry);
+  if (started === undefined || !_finishListeners.size) return;
+  // The entry may have been re-keyed since it started; its current key is the session.
+  const sessionId = [..._runs].find(([, candidate]) => candidate === entry)?.[0];
+  if (!sessionId) return;
+  const run = { sessionId, snapshot: entry.snapshot, durationMs: Date.now() - started, helpnet: Boolean(entry.helpnetDevice) };
+  for (const listener of _finishListeners) {
+    try { listener(run); } catch { /* a listener never breaks the run */ }
+  }
+}
+
 /** Replace the snapshot (immutably) and notify subscribers. */
 function update(entry: RunEntry, fn: (s: RunSnapshot) => RunSnapshot): void {
+  const wasRunning = entry.snapshot.running;
   entry.snapshot = fn(entry.snapshot);
   notify(entry);
+  if (!wasRunning && entry.snapshot.running) _startedAt.set(entry, Date.now());
+  else if (wasRunning && !entry.snapshot.running) runFinished(entry);
 }
 
 function patchAgent(

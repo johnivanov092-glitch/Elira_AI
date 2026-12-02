@@ -4,8 +4,16 @@
 // The bubble keeps the last exchanges with a reply box, so the conversation goes on; everything
 // runs in the same agent, in its own chat «Компаньон: <первый вопрос>». «Новый разговор» starts
 // another such chat (John 2026-12-02); earlier ones stay in the main window's chat list.
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { Copy, Eye, Image as ImageIcon, Loader2, MessageSquare, MessageSquarePlus, ScanEye, Send, Square, Volume2, X } from "lucide-react";
+// Also from 2026-12-02: past companion chats in the companion itself, a file dropped on the spark,
+// a microphone question, the spark lit when a long task of the main window or Helpnet alerts come
+// in, and Ctrl+Shift+Q for the text selected in any program.
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { Copy, Eye, FileText, History, Image as ImageIcon, Loader2, MessageSquare, MessageSquarePlus, Mic, ScanEye, Send, Square, Volume2, X } from "lucide-react";
+import { helpnetRequest } from "../api/helpnet";
+import { useVoiceInput, type VoiceFailure } from "../workspace/useVoiceInput";
+import { CompanionHistory } from "./CompanionHistory";
+import { CompanionSelection } from "./CompanionSelection";
+import { readSignal, SIGNAL_KEY, signalText, type CompanionSignal } from "./companionSignal";
 import MarkdownRenderer from "../components/MarkdownRenderer";
 import { createCodeSession, getCodeSession, patchCodeSession, type ReasoningEffort } from "../api/codeAgent";
 import { uploadResource, type ResourceAttachment } from "../api/resources";
@@ -16,11 +24,17 @@ import { pastedFiles } from "../workspace/pastedFiles";
 import { isAcceptedAnswer } from "../workspace/answerLifecycle";
 import { speak, stop as stopSpeech } from "../workspace/voice";
 import { EliraMark } from "../ui/EliraMark";
-import { COMPANION_TITLE as TITLE, companionTitle, deriveState, lastAgentTurn, noticeFor, runBusy, speakingMs, stepNote, threadOf, type CompanionState } from "./companionState";
-import { captureScreen, inTauri, onExplainScreen, openMainChat, pngFile, setHitRegions, startWindowDrag, type HitRegion } from "./tauriBridge";
+import { COMPANION_TITLE as TITLE, companionTitle, deriveState, helpnetAlertStep, lastAgentTurn, noticeFor, runBusy, selectionPrompt, SELECTION_LIMIT, speakingMs, stepNote, threadOf, type CompanionState, type SelectionAction } from "./companionState";
+import { captureScreen, inTauri, onExplainScreen, onSelection, openHelpnet, openMainChat, pngFile, setHitRegions, startWindowDrag, type HitRegion } from "./tauriBridge";
 import "./companion.css";
 
 const SESSION_KEY = "elira.companion.sessionId";
+const HELPNET_POLL_MS = 20_000;
+const VOICE_FAILURE: Record<VoiceFailure, string> = {
+  "no-microphone": "Нет доступа к микрофону.",
+  "nothing-heard": "Ничего не расслышала — попробуй ещё раз.",
+  "transcription-failed": "Распознавание речи не удалось.",
+};
 
 const LABEL: Record<CompanionState, string> = {
   idle: "На связи",
@@ -52,8 +66,8 @@ function readReasoningEffort(): ReasoningEffort {
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** A screenshot or file pasted with Ctrl+V, sent with the next question. */
-type Staged = { id: number; name: string; status: "uploading" | "ready" | "error"; resource?: ResourceAttachment; error?: string };
+/** A screenshot or file pasted with Ctrl+V or dropped on the spark, sent with the next question. */
+type Staged = { id: number; name: string; image: boolean; status: "uploading" | "ready" | "error"; resource?: ResourceAttachment; error?: string };
 const turnIds = (snapshot: bg.RunSnapshot) => snapshot.turns.map((turn) => turn.id);
 
 export default function CompanionApp() {
@@ -70,7 +84,12 @@ export default function CompanionApp() {
   const [aloud, setAloud] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [staged, setStaged] = useState<Staged[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [selection, setSelection] = useState<string | null>(null);
+  const [signal, setSignal] = useState<CompanionSignal | null>(null);
+  const [dropActive, setDropActive] = useState(false);
   const stagedId = useRef(0);
+  const helpnetBaseline = useRef<number | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const replyRef = useRef<HTMLInputElement>(null);
@@ -189,12 +208,12 @@ export default function CompanionApp() {
 
   const stagedReady = staged.every((item) => item.status === "ready");
 
-  const onPaste = (event: ReactClipboardEvent<HTMLInputElement>) => {
-    const files = pastedFiles(event.clipboardData);
+  /** Upload files into the companion's chat; they ride along with the next question. */
+  const stageFiles = (files: File[]) => {
     if (!files.length) return;
-    event.preventDefault();
     const entries = files.map((file) => ({ id: ++stagedId.current, name: file.name, file }));
-    setStaged((previous) => [...previous, ...entries.map(({ id, name }) => ({ id, name, status: "uploading" as const }))]);
+    setStaged((previous) => [...previous, ...entries.map(({ id, name, file }) => (
+      { id, name, image: file.type.startsWith("image/"), status: "uploading" as const }))]);
     const update = (id: number, patch: Partial<Staged>) =>
       setStaged((previous) => previous.map((item) => (item.id === id ? { ...item, ...patch } : item)));
     void (async () => {
@@ -212,6 +231,13 @@ export default function CompanionApp() {
     })();
   };
 
+  const onPaste = (event: ReactClipboardEvent<HTMLInputElement>) => {
+    const files = pastedFiles(event.clipboardData);
+    if (!files.length) return;
+    event.preventDefault();
+    stageFiles(files);
+  };
+
   const send = async (text: string, clear: () => void) => {
     const question = text.trim();
     if (!question || running || capturing || !stagedReady) return;
@@ -224,9 +250,133 @@ export default function CompanionApp() {
     try { await ask(question, resources.length ? resources : undefined); } catch (error) { setLocalNotice(`Не получилось отправить: ${errorText(error)}`); }
   };
 
+  // A spoken question is sent at once, after whatever is already typed in the open field.
+  const voice = useVoiceInput((text) => {
+    if (bubble) void send(`${reply} ${text}`, () => setReply(""));
+    else void send(`${draft} ${text}`, () => setDraft(""));
+  }, (failure) => { setLocalNotice(VOICE_FAILURE[failure]); setBubbleDismissed(false); });
+
+  // Ctrl+Shift+Q: the text selected in the program the user is in.
+  useEffect(() => {
+    let off = () => {};
+    let cancelled = false;
+    void onSelection((capture) => {
+      setHistoryOpen(false);
+      const text = capture.text?.trim() ? capture.text : "";
+      if (text) {
+        setSelection(text.slice(0, SELECTION_LIMIT + 1));
+        return;
+      }
+      setSelection(null);
+      setLocalNotice(capture.error
+        ? `Не получилось взять выделенный текст: ${capture.error}`
+        : "Не нашла выделенного текста: выдели текст в программе и нажми Ctrl+Shift+Q ещё раз.");
+      setBubbleDismissed(false);
+    }).then((stop) => { if (cancelled) stop(); else off = stop; });
+    return () => { cancelled = true; off(); };
+  }, []);
+
+  const askSelection = (action: SelectionAction | { question: string }) => {
+    if (!selection || running || capturing || !stagedReady) return;
+    const text = selection;
+    setSelection(null);
+    void send(selectionPrompt(action, text), () => {});
+  };
+
+  /** Continue a past companion conversation: its last exchanges come back into the bubble. */
+  const openPast = async (id: string) => {
+    if (running || capturing) return;
+    setHistoryOpen(false);
+    try {
+      const saved = await getCodeSession(id);
+      if (!saved) {
+        setLocalNotice("Этот разговор не нашёлся: возможно, его удалили.");
+        setBubbleDismissed(false);
+        return;
+      }
+      stopSpeech();
+      setAloud(false);
+      setSpeaking(null);
+      bg.seed(id, deserializeTurns(saved.turns), saved.task_ledger || [], saved.context_state || null);
+      // An old answer is shown as it is, not typed out again.
+      spokenRef.current = lastAgentTurn(bg.getSnapshot(id))?.id ?? null;
+      try { localStorage.setItem(SESSION_KEY, id); } catch { /* private mode */ }
+      setHidden(new Set());
+      attach(id);
+      setStaged([]);
+      setReply("");
+      setLocalNotice(null);
+      setInputOpen(false);
+      setBubbleDismissed(false);
+    } catch (error) {
+      setLocalNotice(`Не получилось открыть разговор: ${errorText(error)}`);
+      setBubbleDismissed(false);
+    }
+  };
+
+  // The main window leaves a signal in shared storage when a long task finishes.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== SIGNAL_KEY) return;
+      const next = readSignal(event.newValue);
+      if (next) setSignal(next);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  // New Helpnet alerts light the spark; the first count is only the starting point.
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const result = await helpnetRequest<{ unread: number }>("/api/helpnet/alerts", { timeoutMs: 4000 });
+        if (!alive || !Number.isSafeInteger(result.unread) || result.unread < 0) return;
+        const step = helpnetAlertStep(helpnetBaseline.current, result.unread);
+        helpnetBaseline.current = step.baseline;
+        if (step.signal) setSignal({ id: `helpnet:${Date.now()}`, kind: "helpnet", count: result.unread, at: Date.now() });
+      } catch { /* Helpnet is not running: nothing to signal */ }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), HELPNET_POLL_MS);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, []);
+
+  const openSignal = () => {
+    if (!signal) return;
+    if (signal.kind === "task") void openMainChat(signal.sessionId);
+    else void openHelpnet();
+    setSignal(null);
+  };
+
+  // A file dragged from Explorer onto the spark (or the open bubble) is attached to the next question.
+  const dropHandlers = {
+    onDragOver: (event: ReactDragEvent<HTMLDivElement>) => {
+      if (![...event.dataTransfer.types].includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      if (!dropActive) setDropActive(true);
+    },
+    onDragLeave: (event: ReactDragEvent<HTMLDivElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropActive(false);
+    },
+    onDrop: (event: ReactDragEvent<HTMLDivElement>) => {
+      const files = [...event.dataTransfer.files];
+      setDropActive(false);
+      if (!files.length) return;
+      event.preventDefault();
+      stageFiles(files);
+      setHistoryOpen(false);
+      setSelection(null);
+      setBubbleDismissed(false);
+      if (hasConversation) requestAnimationFrame(() => replyRef.current?.focus());
+      else setInputOpen(true);
+    },
+  };
+
   const stagedChips = staged.map((item) => (
     <span key={item.id} className={`cmp-file${item.status === "error" ? " cmp-file--error" : ""}`} title={item.error ?? item.name}>
-      {item.status === "uploading" ? <Loader2 size={11} className="cmp-spin" /> : <ImageIcon size={11} />}
+      {item.status === "uploading" ? <Loader2 size={11} className="cmp-spin" /> : item.image ? <ImageIcon size={11} /> : <FileText size={11} />}
       <span>{item.name}</span>
       <button type="button" aria-label={`Убрать ${item.name}`}
         onClick={() => setStaged((previous) => previous.filter(({ id }) => id !== item.id))}><X size={10} /></button>
@@ -283,6 +433,12 @@ export default function CompanionApp() {
   const hasConversation = thread.length > 0 || Boolean(localNotice);
   const bubble = !bubbleDismissed && hasConversation;
   const openConversation = () => {
+    // With the history list or a selected text open, the spark closes that panel.
+    if (historyOpen || selection !== null) {
+      setHistoryOpen(false);
+      setSelection(null);
+      return;
+    }
     setBubbleDismissed(false);
     if (hasConversation) {
       setInputOpen(false);
@@ -304,6 +460,7 @@ export default function CompanionApp() {
     setStaged([]);
     setReply("");
     setLocalNotice(null);
+    setHistoryOpen(false);
     setBubbleDismissed(false);
     setInputOpen(true);
   };
@@ -363,12 +520,32 @@ export default function CompanionApp() {
     || snapshot?.runControlState === "cancel_failed" || snapshot?.runControlState === "stopped")
     ? noticeFor(lastAgent) : null;
   const thinkingLine = controlNotice ?? stepNote(lastAgent) ?? LABEL.thinking;
+  const historyButton = (
+    <button type="button" className="cmp-icon" onClick={() => setHistoryOpen(true)} disabled={running || capturing}
+      aria-label="Прошлые разговоры" title={running ? "Прошлые разговоры — после ответа или остановки задачи" : "Прошлые разговоры"}>
+      <History size={15} />
+    </button>
+  );
+  const micButton = (blocked: boolean) => (
+    <button type="button" className={`cmp-icon${voice.recording ? " cmp-rec" : ""}`} onClick={voice.toggle}
+      disabled={voice.busy || (blocked && !voice.recording)}
+      aria-label={voice.recording ? "Остановить запись и спросить" : "Спросить голосом"}
+      title={voice.busy ? "Распознаю речь…" : voice.recording ? "Остановить запись и спросить" : "Спросить голосом"}>
+      {voice.busy ? <Loader2 size={15} className="cmp-spin" /> : voice.recording ? <Square size={13} /> : <Mic size={15} />}
+    </button>
+  );
+  const showThought = state === "looking" || state === "thinking";
   return (
-    <div className={`cmp-root cmp--${state}`} ref={rootRef}>
-      {bubble ? (
+    <div className={`cmp-root cmp--${state}`} ref={rootRef} {...dropHandlers}>
+      {selection !== null ? (
+        <CompanionSelection text={selection} busy={running || capturing} onAction={askSelection} onClose={() => setSelection(null)} />
+      ) : historyOpen ? (
+        <CompanionHistory currentId={sessionId} onPick={(id) => void openPast(id)} onClose={() => setHistoryOpen(false)} />
+      ) : bubble ? (
         <div className="cmp-bubble" data-hit="bubble">
           {/* Own row above the thread: the scrollbar can no longer cover the X. */}
           <div className="cmp-head">
+            {historyButton}
             <button type="button" className="cmp-icon" onClick={newConversation} disabled={running || capturing}
               aria-label="Новый разговор"
               title={running ? "Новый разговор — после ответа или остановки задачи" : "Новый разговор (этот останется в списке чатов)"}>
@@ -409,6 +586,7 @@ export default function CompanionApp() {
               onKeyDown={(event) => { if (event.key === "Escape") closeBubble(); }}
             />
             <button type="submit" className="cmp-icon" disabled={!reply.trim() || running || capturing || !stagedReady} aria-label="Отправить"><Send size={15} /></button>
+            {micButton(running || capturing)}
             <button type="button" className="cmp-icon" disabled={running || capturing} onClick={() => void explainScreen()} title="Объясни экран (Ctrl+Shift+E)"><ScanEye size={15} /></button>
           </form>
         </div>
@@ -421,17 +599,28 @@ export default function CompanionApp() {
             onKeyDown={(event) => { if (event.key === "Escape") setInputOpen(false); }}
           />
           <button type="submit" className="cmp-icon" disabled={!draft.trim() || !stagedReady} aria-label="Отправить"><Send size={15} /></button>
+          {micButton(capturing)}
           <button type="button" className="cmp-icon" onClick={() => void explainScreen()} title="Объясни экран (Ctrl+Shift+E)"><ScanEye size={15} /></button>
+          {historyButton}
         </form>
-      ) : (state === "looking" || state === "thinking") && (
+      ) : showThought ? (
         <div className="cmp-thought" data-hit="thought">
           {state === "looking"
             ? <><Eye size={15} /><span>{LABEL.looking}</span></>
             : <><span className="cmp-dots"><i /><i /><i /></span><span>{thinkingLine}</span></>}
         </div>
+      ) : signal && (
+        <div className="cmp-signal" data-hit="signal" role="status">
+          <span>{signalText(signal)}</span>
+          <button type="button" className="cmp-signal-open" onClick={openSignal}>{signal.kind === "task" ? "Открыть чат" : "Открыть Helpnet"}</button>
+          <button type="button" className="cmp-icon" aria-label="Убрать сигнал" onClick={() => setSignal(null)}><X size={13} /></button>
+        </div>
       )}
-      <button type="button" className="cmp-mini" data-hit="mini" aria-label="Элира — мини"
-        title="Нажми, чтобы спросить; потяни, чтобы передвинуть" {...avatarPointerHandlers}
+      <button type="button" className={`cmp-mini${signal ? " cmp-mini--signal" : ""}${dropActive ? " cmp-mini--drop" : ""}`}
+        data-hit="mini" aria-label="Элира — мини"
+        title={dropActive ? "Отпусти — файл пойдёт со следующим вопросом"
+          : signal ? signalText(signal) : "Нажми, чтобы спросить; потяни, чтобы передвинуть; перетащи файл, чтобы спросить про него"}
+        {...avatarPointerHandlers}
         onClick={(event) => {
           if ((event.detail === 0 || !suppressMiniClick.current) && !capturing) openConversation();
           suppressMiniClick.current = false;
